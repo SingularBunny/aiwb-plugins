@@ -21,12 +21,12 @@ import path from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { listSessionCatalogEntries } from "openclaw/plugin-sdk/session-catalog";
 
-import { adoptOnce, missingGrants, serialRunner } from "./adopt.js";
+import { adoptOnce, isStrayImport, missingGrants, serialRunner, strayImports } from "./adopt.js";
 import { PLUGIN_ID, migrateStateFile, stateFile } from "./legacy.js";
 import { INDEX_FILE, formatReport, indexForPrompt, projectAgents, syncOnce, syncSettings } from "./memory-sync.js";
 import { moveChat } from "./move.js";
 import { retryPending } from "./visibility.js";
-import { configuredAgents, rehomeOnce, rehomePlan, sourceMark } from "./rehome.js";
+import { configuredAgents, hasTurnTraces, rehomeOnce, rehomePlan, sourceMark } from "./rehome.js";
 import { publishHost } from "./catalog-host.js";
 import { applyReorder, readOrder, sortRows, writeOrder } from "./order.js";
 import { isRunning, liveRunningReader, markRun, readRuns, runSetTracker } from "./running.js";
@@ -545,10 +545,27 @@ export default definePluginEntry({
       try { await api.runtime.gateway.request("sessions.catalog.list", { catalogId: CATALOG_ID, limitPerHost: 1 }); } catch (e) { return e?.message || String(e); }
       return null;
     };
+    // Copies of a chat that an interrupted pass imported into another agent and never bound (adopt.js,
+    // strayImports): archived in the agent's store (restorable), checked again in the same write.
+    const retireStrays = async ({ agentId, sessionKey }) => {
+      const marks = { boundOf: boundChats, hasTurns: hasTurnTraces };
+      const how = { agentId, digest: sessionKey.split(":catalog-import:")[1], ...marks };
+      const retired = [];
+      for (const item of strayImports({ entries: projectEntries(api.runtime.config.current()), agentId, sessionKey, ...marks })) {
+        try {
+          await setArchived({ agentId: item.agentId, sessionKey: item.sessionKey, archived: true, expect: (entry) => {
+            if (!isStrayImport({ ...item, entry }, how)) throw new Error("bound, used or archived since");
+          } });
+        } catch (e) { log(`stray ${item.sessionKey} kept: ${e?.message || e}`); continue; }
+        api.logger?.info?.(`${PLUGIN_ID} archived ${item.sessionKey}: a copy of ${sessionKey} left unbound by an interrupted adoption`);
+        retired.push(item.sessionKey);
+      }
+      return retired;
+    };
     const adoptPass = (readopt = []) => adoptOnce({
       request: (method, params, options) => api.runtime.gateway.request(method, params, options),
       bind: bindChat, adoptedChats: adoptedList, treeChats, registryFile: adoptedFile(), pendingFile: pendingShareFile(),
-      projects, defaultAgent, readopt, log,
+      projects, defaultAgent, readopt, retireStrays, log,
     });
     const report = (result) => {
       if (result.adopted || result.failed || debug) {

@@ -110,6 +110,11 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ### Fixed
 
+- `aiwb-claude-bridge` 0.3.5: a Gateway stopped between an adoption pass's import and its binding (a restart or a
+  config reload) left the import as an unbound draft; once the chat's folder got another agent, the next pass adopted
+  the chat there and the first copy stayed behind for good, a ghost draft of the old agent in the tree under the same
+  title. Right after binding a chat, adoption now archives such copies of it in other agents (live, bound to nothing,
+  never written in); archived, they can still be restored.
 - `aiwb-chat-tools` 0.3.3: Forget a topic says when the commit search failed (the Gateway now returns `git.error`)
   instead of silently leaving out the commits section.
 - `aiwb-chat-tools` 0.3.2: Forget a topic says how many chat entries were forgotten when some could not be marked

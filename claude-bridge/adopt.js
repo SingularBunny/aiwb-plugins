@@ -40,10 +40,18 @@ export function missingGrants(pluginId, env = process.env, methods = ADOPTION_ME
  *   request(method, params, options) — a Gateway method (api.runtime.gateway.request);
  *   bind({ agentId, sessionKey, threadId, cwd }) → { sessionKey, sessionId, archived } (the plugin's bind);
  *   treeChats() → [{ cliSessionId, title }] — chats of the tree, for readopt by title;
- *   pendingFile — sessions not shared yet (visibility.js), retried on the next pass.
+ *   pendingFile — sessions not shared yet (visibility.js), retried on the next pass;
+ *   retireStrays({ agentId, sessionKey, threadId }) → [sessionKey] — archives copies of the chat that an earlier
+ *   pass imported into another agent and never bound (see below); optional.
+ *
+ * An import and its binding are two steps: a Gateway stopped between them (a restart, a config reload) leaves
+ * an import session with no mark of its chat, a draft. The tree still shows the chat as not adopted, and the
+ * next pass imports it again: into the same agent that reuses the session (the key is the chat's), but once
+ * the folder got another agent meanwhile, the first copy stays behind as a ghost draft of the old agent.
+ * Such copies are archived right after the chat is bound in its agent.
  */
 export async function adoptOnce({ request, bind, adoptedChats, treeChats, registryFile, pendingFile, projects = {}, defaultAgent = "main",
-  readopt = [], shareDelays, sleep, log = () => {} }) {
+  readopt = [], retireStrays, shareDelays, sleep, log = () => {} }) {
   const registry = readJson(registryFile);
   const again = new Set(), unknown = [];
   if (readopt.length) {
@@ -71,7 +79,7 @@ export async function adoptOnce({ request, bind, adoptedChats, treeChats, regist
     cursor = host.nextCursor;
   } while (cursor);
 
-  const result = { adopted: 0, failed: 0, errors: [], readopt: [...again], unknown, drafts: 0 };
+  const result = { adopted: 0, failed: 0, errors: [], readopt: [...again], unknown, drafts: 0, retired: [] };
   // Backoff for the share while it helps: once a session stays a draft after all of it, the storage is not
   // ready for this pass; the others get one attempt and wait in the pending list too.
   let delays = shareDelays;
@@ -87,6 +95,10 @@ export async function adoptOnce({ request, bind, adoptedChats, treeChats, regist
       if (bound.archived) {
         await request("sessions.patch", { key, expectedSessionId: bound.sessionId, archived: false })
           .catch((e) => log(`unarchive ${key}: ${e?.message || e}`));
+      }
+      if (retireStrays) {
+        try { result.retired.push(...await retireStrays({ agentId, sessionKey: key, threadId: row.threadId })); }
+        catch (e) { log(`stray copies of ${key}: ${e?.message || e}`); }
       }
       // The import creates a draft (visible only to its owner, a ghost in the sidebar); a project chat is shared.
       const shared = await shareSession({ request, sessionKey: key, ...(delays ? { delays } : {}), ...(sleep ? { sleep } : {}) });
@@ -107,6 +119,24 @@ export async function adoptOnce({ request, bind, adoptedChats, treeChats, regist
   }
   if (result.adopted) writeJson(registryFile, registry);
   return result;
+}
+
+const IMPORT_INFIX = ":catalog-import:";
+/**
+ * Copies of a chat that an interrupted pass left in other agents (adoptOnce): the same import key as
+ * `sessionKey` under another agent, live, bound to no chat (boundOf(entry) empty) and never written in
+ * (hasTurns). entries — [{ agentId, sessionKey, entry }]; returns the matching items.
+ */
+export function strayImports({ entries, agentId, sessionKey, boundOf, hasTurns }) {
+  const i = sessionKey.indexOf(IMPORT_INFIX);
+  if (i < 0) return [];
+  const digest = sessionKey.slice(i + IMPORT_INFIX.length);
+  return entries.filter((x) => isStrayImport(x, { agentId, digest, boundOf, hasTurns }));
+}
+/** One item of strayImports; also the check repeated in the archiving write. */
+export function isStrayImport({ agentId: other, sessionKey: key, entry }, { agentId, digest, boundOf, hasTurns }) {
+  return other !== agentId && key === `agent:${other}${IMPORT_INFIX}${digest}` && !!entry && entry.archivedAt === undefined
+    && !boundOf(entry).length && !hasTurns(entry);
 }
 
 /** Runs passes one at a time; a pass requested while one runs is coalesced into one more after it. */

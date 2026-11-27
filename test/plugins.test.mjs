@@ -685,6 +685,55 @@ test("claude bridge adoption: folder agent, registry, readopt, grants, one pass 
   } finally { fs.rmSync(dir, { recursive: true, force: true }); }
 });
 
+test("claude bridge adoption: a copy an interrupted pass left unbound in another agent is retired after the bind", async () => {
+  const { adoptOnce, strayImports } = await import("../claude-bridge/adopt.js");
+  const { hasTurnTraces } = await import("../claude-bridge/rehome.js");
+  const fs = await import("node:fs");
+  const os = await import("node:os");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "aiwb-adopt-stray-"));
+  try {
+    const registryFile = path.join(dir, "adopted.json");
+    // The Gateway stopped between the import into main and the binding; the folder then got the agent sad.
+    const entries = [
+      { agentId: "main", sessionKey: "agent:main:catalog-import:d1", entry: { sessionId: "m1" } },
+      { agentId: "main", sessionKey: "agent:main:catalog-import:d2", entry: { sessionId: "m2" } },
+      { agentId: "other", sessionKey: "agent:other:catalog-import:d1", entry: { sessionId: "o1", lastInteractionAt: 5 } },
+      { agentId: "x", sessionKey: "agent:x:catalog-import:d1", entry: { sessionId: "x1", archivedAt: 1 } },
+      { agentId: "y", sessionKey: "agent:y:catalog-import:d1", entry: { sessionId: "y1", src: "c1" } },
+      { agentId: "sad", sessionKey: "agent:sad:catalog-import:d1", entry: { sessionId: "s1" } },
+    ];
+    const boundOf = (e) => (e.src ? [e.src] : []);
+    // Only the unbound, unused, live copy under another agent with the same key: not the adopted one itself, not
+    // another chat, not one written in, archived or bound.
+    assert.deepEqual(strayImports({ entries, agentId: "sad", sessionKey: "agent:sad:catalog-import:d1", boundOf, hasTurns: hasTurnTraces })
+      .map((x) => x.sessionKey), ["agent:main:catalog-import:d1"]);
+    assert.deepEqual(strayImports({ entries, agentId: "sad", sessionKey: "agent:sad:main", boundOf, hasTurns: hasTurnTraces }), []);
+
+    const order = [];
+    const request = async (method, params) => {
+      order.push(method);
+      if (method === "sessions.catalog.list") return { catalogs: [{ hosts: [{ sessions: [{ threadId: "c1", customGroup: "Сад", name: "Обрезка сада", cwd: "/d/Сад" }] }] }] };
+      if (method === "sessions.catalog.import") return { sessionKey: "agent:sad:catalog-import:d1" };
+      return {};
+    };
+    const seen = [];
+    const pass = await adoptOnce({ request, registryFile, projects: { "Сад": "sad" }, adoptedChats: () => [], treeChats: () => [],
+      bind: async (p) => { order.push("bind"); return { sessionKey: p.sessionKey, sessionId: "s1", archived: false }; },
+      retireStrays: async (p) => { order.push("retire"); seen.push(p); return ["agent:main:catalog-import:d1"]; } });
+    assert.deepEqual([pass.adopted, pass.retired], [1, ["agent:main:catalog-import:d1"]]);
+    assert.deepEqual(seen, [{ agentId: "sad", sessionKey: "agent:sad:catalog-import:d1", threadId: "c1" }]);
+    // After the bind (the chat is adopted), before the share.
+    assert.deepEqual(order.slice(1), ["sessions.catalog.import", "bind", "retire", "session.visibility.set"]);
+    // A failure to retire does not fail the adoption.
+    const logs = [];
+    const again = await adoptOnce({ request, registryFile: path.join(dir, "a2.json"), projects: { "Сад": "sad" }, adoptedChats: () => [], treeChats: () => [],
+      bind: async (p) => ({ sessionKey: p.sessionKey, sessionId: "s1", archived: false }), log: (m) => logs.push(m),
+      retireStrays: async () => { throw new Error("store busy"); } });
+    assert.deepEqual([again.adopted, again.failed, again.retired], [1, 0, []]);
+    assert.ok(logs.some((m) => m.includes("store busy")));
+  } finally { fs.rmSync(dir, { recursive: true, force: true }); }
+});
+
 test("claude bridge move: chat goes to the target agent with history, source archived, native chat copied to the target folder", async () => {
   const { moveChat, claudeProjectDir, copyConversation } = await import("../claude-bridge/move.js");
   const fs = await import("node:fs");

@@ -45,9 +45,11 @@ export const TURN_TRACES = ["lastInteractionAt", "lastActivityAt", "sessionStart
  * Whether nobody has written in an adopted chat since adoption: no turn traces, and the Claude CLI binding is
  * still the one adoption wrote (the source chat itself; the first Claude CLI turn moves it to its fork).
  */
+export const hasTurnTraces = (entry) => TURN_TRACES.some((k) => entry?.[k] !== undefined && entry?.[k] !== null && entry?.[k] !== false);
+
 export function isUntouched(entry, threadId = sourceMark(entry)) {
   if (!threadId) return false;
-  if (TURN_TRACES.some((k) => entry?.[k] !== undefined && entry?.[k] !== null && entry?.[k] !== false)) return false;
+  if (hasTurnTraces(entry)) return false;
   return entry?.cliSessionBindings?.["claude-cli"]?.sessionId === threadId;
 }
 
