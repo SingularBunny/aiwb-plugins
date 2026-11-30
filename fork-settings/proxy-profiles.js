@@ -1,7 +1,8 @@
 // Named proxies for the Proxy page, in the shape of browser proxy switchers (SwitchyOmega, FoxyProxy):
 // a list of proxies, one of them in use as the default (OpenClaw's managed proxy, proxy.proxyUrl), an
 // on/off switch (proxy.enabled) and per-host / per-backend rules that pick the default proxy, direct or
-// (CLI backends only) any listed proxy.
+// any listed proxy (sites: only on a Gateway whose fork routes a site through its own proxy URL, the
+// `proxy-route-urls` fork feature; CLI backends: always).
 //
 // Storage: <state>/workbench/fork-settings-proxies.json (mode 600), `{ version: 1, proxies: [{ id, name,
 // url }] }`. The installer does not touch it. A proxy URL in use that is not in the file (proxy.proxyUrl,
@@ -229,22 +230,25 @@ export function envKey(text, key) {
 }
 
 /**
- * WORKBENCH_PROXY_ROUTES for the installer from the stored OPENCLAW_PROXY_ROUTES: URL targets become
- * `proxy` (the installer accepts one proxy URL, WORKBENCH_PROXY_URL); unset routes become `*=proxy`
- * (everything through the proxy, as unset). null when the value does not parse.
+ * WORKBENCH_PROXY_ROUTES for the installer from the stored OPENCLAW_PROXY_ROUTES. keepUrls (a Gateway
+ * whose fork routes sites through their own proxy URL, and an installer that passes such URLs through):
+ * URL targets are kept as they are; otherwise they become `proxy` (one proxy URL, WORKBENCH_PROXY_URL).
+ * Unset routes become `*=proxy` (everything through the proxy, as unset). null when the value does not parse.
  */
-export function installerRoutes(raw) {
+export function installerRoutes(raw, { keepUrls = false } = {}) {
   const text = String(raw ?? "").trim();
   if (!text) return "*=proxy";
   const parsed = parseProxyRules("routes", text);
   if (parsed.error) return null;
-  return parsed.rules.map((r) => `${r.keys.join(",")}=${r.target === "direct" ? "direct" : "proxy"}`).join(";");
+  const target = (t) => (t === "direct" || t === "proxy" ? t : keepUrls ? t : "proxy");
+  return parsed.rules.map((r) => `${r.keys.join(",")}=${target(r.target)}`).join(";");
 }
 
 /**
  * Brings the installer keys in <state>/.env in line with what the page saved, when the installer
- * rewrites the proxy on install (WORKBENCH_PROXY_URL or WORKBENCH_PROXY_ROUTES set). want: { url?, routes? }
- * (routes: the stored OPENCLAW_PROXY_ROUTES). Returns { updated: [keys] } (keys only, never values),
+ * rewrites the proxy on install (WORKBENCH_PROXY_URL or WORKBENCH_PROXY_ROUTES set). want: { url?, routes?,
+ * siteProxies? } (routes: the stored OPENCLAW_PROXY_ROUTES; siteProxies: keep URL targets, see installerRoutes).
+ * A kept URL target may hold credentials; .env already holds secrets (the installer keeps it mode 600). Returns { updated: [keys] } (keys only, never values),
  * { skipped: reason } or { error }. dryRun: reports the keys it would write.
  */
 export function syncInstallerEnv(want, { read = readFileSync, exists = existsSync, writeEnv, dryRun = false, ...where } = {}) {
@@ -261,7 +265,7 @@ export function syncInstallerEnv(want, { read = readFileSync, exists = existsSyn
   const values = {};
   if (want.url !== undefined && want.url !== null && envKey(text, "WORKBENCH_PROXY_URL") !== want.url) values.WORKBENCH_PROXY_URL = want.url;
   if (want.routes !== undefined) {
-    const routes = installerRoutes(want.routes);
+    const routes = installerRoutes(want.routes, { keepUrls: want.siteProxies === true });
     if (routes !== null && envKey(text, "WORKBENCH_PROXY_ROUTES") !== routes) values.WORKBENCH_PROXY_ROUTES = routes;
   }
   const updated = Object.keys(values);

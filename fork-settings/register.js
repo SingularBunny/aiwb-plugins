@@ -16,7 +16,7 @@ import path from "node:path";
 
 import {
   BACKENDS, KIND_OF, ROUTES, baseValue, checkHosts, checkList, composeRules, createTransport, editableRules,
-  installerProxyKeys, loadUndici, proxyOverview, proxyState, restartMode, revisionOf, routeFor, routesState,
+  gatewaySupportsSiteProxies, installerProxyKeys, loadUndici, proxyOverview, proxyState, restartMode, revisionOf, routeFor, routesState,
 } from "./proxy.js";
 import {
   MAX_PROFILES, atomicWrite, findById, isProfileId, newProfileId, retarget, sameUrl, saveProfiles, syncInstallerEnv,
@@ -50,7 +50,8 @@ const invalid = (message, code = "INVALID_REQUEST") => [false, undefined, { code
 /**
  * opts (tests): env, home, read, exists (file access for the Claude Code, installer and proxy list reads),
  * write(file, text, mode) for the proxy list and writeEnv(file, text) for .env (atomic renames by default),
- * makeTransport({ proxyUrl, proxyCa }) for the check, now.
+ * makeTransport({ proxyUrl, proxyCa }) for the check, now, siteProxies (boolean: whether the Gateway's fork
+ * routes a site through its own proxy URL; default: the fork feature `proxy-route-urls` of this process).
  */
 export function registerForkSettings(api, opts = {}) {
   const env = opts.env ?? process.env;
@@ -60,6 +61,8 @@ export function registerForkSettings(api, opts = {}) {
   const config = () => api.runtime.config.current() || {};
   const configVars = () => config()?.env?.vars || {};
   const current = () => effectiveSettings({ env, configVars: configVars() });
+  /** A site may use any listed proxy only when the fork routes it through that URL (an older fork drops such rules). */
+  const siteProxies = () => (typeof opts.siteProxies === "boolean" ? opts.siteProxies : gatewaySupportsSiteProxies());
   api.logger?.info?.(summaryLine(current()));
 
   api.registerGatewayMethod(METHODS.effective, async ({ respond }) => {
@@ -84,7 +87,7 @@ export function registerForkSettings(api, opts = {}) {
     if (!answer[0]) return answer;
     if (name === ROUTES) {
       const routes = answer[1].unset ? "" : routesRaw ?? configVars()[ROUTES] ?? "";
-      const synced = syncInstallerEnv({ routes }, { env, ...files, writeEnv: opts.writeEnv, dryRun });
+      const synced = syncInstallerEnv({ routes, siteProxies: siteProxies() }, { env, ...files, writeEnv: opts.writeEnv, dryRun });
       return [true, { ...answer[1], ...installerAnswer(synced) }, undefined];
     }
     if (name === CHAT_FILES && chatFilesOverview({ env, configVars: configVars(), ...files }).installer.rewrites) {
@@ -120,9 +123,10 @@ export function registerForkSettings(api, opts = {}) {
         const p = findById(now.registry, id);
         if (!p) return { error: "no such proxy in the list (reload the page)" };
         if (k === "routes") {
-          // The fork routes in-process traffic through one proxy: the default (proxy.proxyUrl).
-          return now.defaultProfile?.id === p.id ? { value: "proxy" }
-            : { error: `${p.name} is not the default proxy; a site can use the default proxy or direct (make ${p.name} the default to route through it)` };
+          if (now.defaultProfile?.id === p.id) return { value: "proxy" };
+          // A fork with per-site proxy URLs sends the site through this proxy; an older one would drop every rule.
+          return siteProxies() ? { value: p.url }
+            : { error: `${p.name} is not the default proxy; this Gateway routes its own traffic through one proxy, so a site can use the default proxy or direct (make ${p.name} the default to route through it, or update the OpenClaw fork)` };
         }
         return { value: p.url };
       };
@@ -154,7 +158,7 @@ export function registerForkSettings(api, opts = {}) {
 
   api.registerGatewayMethod(METHODS.proxy, async ({ respond }) => {
     try {
-      respond(true, { generatedAt: Date.now(), fork: Boolean(forkPackage(env)), ...proxyOverview({ config: config(), env, configVars: configVars(), ...files }) }, undefined);
+      respond(true, { generatedAt: Date.now(), fork: Boolean(forkPackage(env)), ...proxyOverview({ config: config(), env, configVars: configVars(), siteProxies: siteProxies(), ...files }) }, undefined);
     } catch (error) {
       respond(false, undefined, { code: "UNAVAILABLE", message: String(error?.message || error) });
     }
@@ -183,7 +187,7 @@ export function registerForkSettings(api, opts = {}) {
   async function check(params) {
     const now = state();
     const { managed } = now;
-    const routes = routesState(env[ROUTES], managed.url);
+    const routes = routesState(env[ROUTES], managed.url, { siteProxies: siteProxies() });
     const base = editableRules("routes", now.routesBase);
     const list = checkList({ routeHosts: [...base.entries.map((e) => e.key), ...(routes.rules || []).flatMap((r) => r.keys.filter((k) => k !== "*"))],
       extra: params?.hosts ?? [] });
@@ -286,7 +290,8 @@ export function registerForkSettings(api, opts = {}) {
       ...(dryRun ? { dryRun: true } : {}),
     };
     if (!changed.length) return [true, { ...answer, unchanged: true }, undefined];
-    const syncWant = edit.url !== undefined ? { url: edit.url, routes: edit.retarget ? routesAfter(now, oldUrl, "proxy") : now.configVars[ROUTES] ?? "" } : null;
+    const syncWant = edit.url !== undefined
+      ? { url: edit.url, routes: edit.retarget ? routesAfter(now, oldUrl, "proxy") : now.configVars[ROUTES] ?? "", siteProxies: siteProxies() } : null;
     if (dryRun) {
       return [true, { ...answer, ...(syncWant ? installerAnswer(syncInstallerEnv(syncWant, { env, ...files, dryRun: true })) : {}) }, undefined];
     }
@@ -346,7 +351,10 @@ export function registerForkSettings(api, opts = {}) {
     const restart = isDefault && urlChanged ? restartMode(now.config) : "none";
     const answer = { updated: idOf(p), name: name.name, restart, changed: urlChanged ? [isDefault ? "proxy.proxyUrl" : null, "rule targets"].filter(Boolean) : [],
       ...(dryRun ? { dryRun: true } : {}) };
-    const syncWant = isDefault && urlChanged ? { url: url.url, routes: routesAfter(now, p.url, "proxy") } : null;
+    // A site proxy's new address changes the routes too: .env follows when it keeps site proxy URLs.
+    const routesChanged = urlChanged && !isDefault && siteProxies() && routesAfter(now, p.url, url.url) !== (now.configVars[ROUTES] ?? "");
+    const syncWant = isDefault && urlChanged ? { url: url.url, routes: routesAfter(now, p.url, "proxy"), siteProxies: siteProxies() }
+      : routesChanged ? { routes: routesAfter(now, p.url, url.url), siteProxies: true } : null;
     if (dryRun) {
       return [true, { ...answer, ...(syncWant ? installerAnswer(syncInstallerEnv(syncWant, { env, ...files, dryRun: true })) : {}) }, undefined];
     }

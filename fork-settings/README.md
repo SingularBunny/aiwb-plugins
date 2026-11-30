@@ -72,8 +72,10 @@ total wait while turns run; `unlimited` waits until no turn runs. The fork ignor
 
 `OPENCLAW_PROXY_ROUTES` decides which destination hosts use the managed proxy (`proxy.proxyUrl`).
 A host suffix matches the host and its subdomains, case-insensitively and on any port; `*` covers
-every other host; the most specific suffix wins. A URL target must equal `proxy.proxyUrl` in the
-fork (one proxy in process), so `proxy` is the usual target. Example:
+every other host; the most specific suffix wins. A URL target equal to `proxy.proxyUrl` means `proxy`;
+another URL sends those hosts through that proxy on a fork with per-site proxy URLs (the fork feature
+`proxy-route-urls`; an older fork rejects such a rule set as a whole). While the managed proxy is off
+(`proxy.enabled=false`) every host connects directly, URL targets included. Example:
 `api.example.com,example.org=proxy;*=direct`. `OPENCLAW_CLI_BACKEND_PROXY` sets the proxy env
 of CLI agent backend children per backend id (`claude-cli`, `google-gemini-cli`, …); a URL there may
 be any proxy. The fork ignores a rule set it cannot parse as a whole (`invalid`) and routes upstream.
@@ -104,10 +106,13 @@ the proxy in use at the top, a list of named proxies, and per-site / per-backend
   is typed, never shown), **Make default**, **Remove** (only when nothing uses it). The list lives in
   `<state>/workbench/fork-settings-proxies.json` (mode 600). A proxy URL in use but not in the file
   (`proxy.proxyUrl`, `OPENCLAW_PROXY_URL`, a URL in a rule) is listed too; the first change stores all.
-- **Sites** — `OPENCLAW_PROXY_ROUTES` as host suffixes with a target (the default proxy or `direct`)
-  and the rule for every other site (`*`). OpenClaw's in-process router holds one proxy URL, so a site
-  cannot pick a non-default proxy (the fork would reject the whole rule set); make that proxy the default
-  instead. **Save…** shows the resulting value and writes it through `set` after confirmation.
+- **Sites** — `OPENCLAW_PROXY_ROUTES` as host suffixes with a target and the rule for every other site
+  (`*`). A target is the default proxy (`proxy`), `direct` or, when the Gateway's fork announces per-site
+  proxy URLs (`globalThis[Symbol.for("openclaw.fork.features")]` holds `proxy-route-urls`), any other
+  listed proxy (written as its URL). On an older fork a site cannot pick a non-default proxy (that fork
+  would reject the whole rule set): make that proxy the default instead. **Save…** shows the resulting
+  value and writes it through `set` after confirmation. A CLI backend without its own entry follows the
+  rule of its API host, a site proxy included.
 - **CLI backend proxy** — which proxy each CLI backend child gets now and `OPENCLAW_CLI_BACKEND_PROXY` as
   an editable list: the Gateway proxy env, `direct` or any listed proxy (written as its URL).
 - **Check** — `proxyCheck` for the site hosts, hosts typed on the page and common provider hosts

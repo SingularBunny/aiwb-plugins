@@ -476,7 +476,7 @@ function mountProxyPage(container, context) {
     return el("section", { class: "aiwb-proxy__section" },
       el("div", { class: "aiwb-proxy__section-head" }, el("h2", {}, "Proxies"),
         el("span", { class: "aiwb-proxy__hint" }, `${proxies().length} listed`)),
-      hint("Every proxy you use, by name. The default one carries OpenClaw's traffic; a CLI backend can use any of them. Addresses are shown without passwords."),
+      hint(`Every proxy you use, by name. The default one carries OpenClaw's traffic; ${siteProxies() ? "a site or a CLI backend" : "a CLI backend"} can use any of them. Addresses are shown without passwords.`),
       el("table", { class: "aiwb-proxy__table" },
         el("thead", {}, el("tr", {}, ["Name", "Address", "Used by", ""].map((h) => el("th", {}, h)))),
         el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colspan: "4", class: "aiwb-proxy__hint" }, "No proxies yet.")))),
@@ -484,7 +484,15 @@ function mountProxyPage(container, context) {
         el("button", { type: "submit", class: "btn btn--sm", disabled: saving }, "Add proxy")) : null);
   }
 
-  /** Targets a rule may pick: routes — the default proxy or direct; backends — also any listed proxy. */
+  /** A site may pick any listed proxy only when the Gateway's fork routes a site through its own proxy URL. */
+  function siteProxies() {
+    return data?.routes?.siteProxies === true;
+  }
+
+  /**
+   * Targets a rule may pick: routes — the default proxy, direct and (siteProxies) any other listed proxy;
+   * backends — the Gateway proxy env, direct or any listed proxy.
+   */
   function targetOptions(kind, value) {
     const def = defaultProxy();
     const options = [
@@ -492,6 +500,9 @@ function mountProxyPage(container, context) {
       { value: "direct", label: "direct" },
     ];
     if (kind === "backends") for (const p of proxies()) options.push({ value: `profile:${p.id}`, label: `${p.name} (${p.address})` });
+    if (kind === "routes" && siteProxies()) {
+      for (const p of proxies()) if (!def || p.id !== def.id) options.push({ value: `profile:${p.id}`, label: `${p.name} (${p.address})` });
+    }
     if (value && !options.some((o) => o.value === value)) {
       const id = String(value).startsWith("profile:") ? String(value).slice(8) : null;
       options.push({ value, label: id ? `${nameOf(id) || "unknown proxy"} — not usable for a site` : legacyLabel(value) });
@@ -547,8 +558,10 @@ function mountProxyPage(container, context) {
         el("h2", {}, kind === "routes" ? "Sites" : "CLI backend proxy"),
         el("span", { class: "aiwb-proxy__hint" }, el("code", {}, name), ` · from ${editor.source}`)),
       kind === "routes"
-        ? hint("Which sites (and their subdomains) go through the default proxy and which connect directly; the most specific site wins, the * rule covers the rest. "
-          + "OpenClaw routes its own traffic through one proxy, so a site picks the default proxy or direct; to use another proxy for these sites, make it the default.")
+        ? hint("Which sites (and their subdomains) go through a proxy and which connect directly; the most specific site wins, the * rule covers the rest. "
+          + (siteProxies()
+            ? "A site can use the default proxy, any listed proxy or direct. While the proxy is off, every site connects directly."
+            : "This Gateway routes OpenClaw's own traffic through one proxy, so a site picks the default proxy or direct; to use another proxy for these sites, make it the default (or update the OpenClaw fork for per-site proxies)."))
         : hint("Proxy of CLI agent backend children (Claude CLI, Codex, Gemini CLI) per backend id: the Gateway proxy env, direct or any listed proxy. A backend without an entry follows the rule of its API host."),
       editor.error ? message("warn", `The stored value is invalid (${editor.error}); the fork ignores it. Saving replaces it.`) : null,
       editor.overriddenByEnvironment ? message("warn", "The process environment or ~/.openclaw/.env holds a different value, which wins over env.vars.") : null,

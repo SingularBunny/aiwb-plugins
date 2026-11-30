@@ -21,7 +21,7 @@ const ENV_FILE = path.join(HOME, ".openclaw", ".env");
 const LIST_FILE = path.join(HOME, ".openclaw", "workbench", "fork-settings-proxies.json");
 
 /** A fake Gateway plugin api: methods by name, config in memory, files in a map (writes too). */
-function fakeApi({ config = {}, env = {}, files = {}, makeTransport } = {}) {
+function fakeApi({ config = {}, env = {}, files = {}, makeTransport, siteProxies } = {}) {
   const methods = {};
   const writes = [];
   const fileWrites = [];
@@ -52,6 +52,7 @@ function fakeApi({ config = {}, env = {}, files = {}, makeTransport } = {}) {
     write: (f, text, mode) => { files[f] = text; fileWrites.push({ file: f, mode }); },
     writeEnv: (f, text) => { files[f] = text; fileWrites.push({ file: f, env: true }); },
     makeTransport,
+    ...(siteProxies === undefined ? {} : { siteProxies }),
   });
   const call = (name, params = {}) => new Promise((resolve) => {
     methods[name].handler({ params, respond: (ok, payload, error) => resolve({ ok, payload, error }) });
@@ -89,6 +90,8 @@ test("proxy list: .env keys are set in place, other lines kept, values quoted fo
   assert.equal(installerRoutes(""), "*=proxy");
   assert.equal(installerRoutes(`a.com=${PROXY};b.com=direct;*=direct`), "a.com=proxy;b.com=direct;*=direct");
   assert.equal(installerRoutes("a.com=maybe"), null);
+  // A Gateway with per-site proxy URLs: the installer gets the URL as it is (the installer passes it through).
+  assert.equal(installerRoutes(`a.com=${OFFICE};b.com=proxy`, { keepUrls: true }), `a.com=${OFFICE};b.com=proxy`);
   assert.equal(retarget("backends", `claude-cli=${PROXY};codex=direct`, PROXY, OFFICE), `claude-cli=${OFFICE};codex=direct`);
   assert.equal(retarget("routes", "a.com=proxy", PROXY, "direct"), "a.com=proxy");
 });
@@ -293,4 +296,69 @@ test("proxy check: through the proxy picked on the page, else the default one, a
   const unknown = await fake.call(METHODS.proxyCheck, { via: "p-ffffffff" });
   assert.equal(unknown.error.code, "INVALID_REQUEST");
   assert.equal(o.proxies.list.length, 2);
+});
+
+test("site proxies: on a Gateway with per-site proxy URLs a site can use any listed proxy; .env keeps the URL", async () => {
+  const fake = fakeApi({
+    siteProxies: true,
+    config: { proxy: { proxyUrl: PROXY }, env: { vars: { [ROUTES]: "a.example=proxy;*=direct" } } },
+    env: { OPENCLAW_PROXY_ACTIVE: "1", HTTP_PROXY: PROXY, [ROUTES]: "a.example=proxy;*=direct" },
+    files: { [ENV_FILE]: `WORKBENCH_PROXY_URL=${PROXY}\nWORKBENCH_PROXY_ROUTES='a.example=proxy;*=direct'\n` },
+  });
+  let o = await fake.overview();
+  assert.equal(o.routes.siteProxies, true);
+  const added = await fake.call(METHODS.proxyProfile, { revision: o.proxies.revision, action: "add", name: "Office", url: OFFICE });
+  assert.ok(added.ok, added.error?.message);
+  o = await fake.overview();
+  const office = o.proxies.list.find((p) => p.name === "Office");
+  const def = o.proxies.list.find((p) => p.default);
+
+  const rules = { entries: [{ key: "a.example", target: "proxy" }, { key: "api.anthropic.com", target: `profile:${office.id}` },
+    { key: "b.example", target: `profile:${def.id}` }], fallback: "direct" };
+  const saved = await fake.call(METHODS.set, { name: ROUTES, revision: o.routes.editor.revision, rules });
+  assert.ok(saved.ok, saved.error?.message);
+  noSecret(saved.payload);
+  // The default proxy stays `proxy`; the other one is stored by URL, which the fork routes the site through.
+  assert.equal(fake.state.config.env.vars[ROUTES], `a.example,b.example=proxy;api.anthropic.com=${OFFICE};*=direct`);
+  assert.deepEqual(saved.payload.installerEnv, ["WORKBENCH_PROXY_ROUTES"]);
+  assert.equal(envKey(fake.files[ENV_FILE], "WORKBENCH_PROXY_ROUTES"), `a.example,b.example=proxy;api.anthropic.com=${OFFICE};*=direct`);
+
+  o = await fake.overview();
+  noSecret(o);
+  assert.equal(o.routes.state, "active");
+  assert.deepEqual(o.routes.editor.entries.find((e) => e.key === "api.anthropic.com"), { key: "api.anthropic.com", target: `profile:${office.id}` });
+  assert.deepEqual(o.proxies.list.find((p) => p.id === office.id).usedBy, ["backend:claude-cli", "route:api.anthropic.com"]);
+  // claude-cli follows the rule of api.anthropic.com: it gets that proxy.
+  assert.deepEqual(o.backends.effective.find((b) => b.id === "claude-cli"),
+    { id: "claude-cli", host: "api.anthropic.com", effective: "url", by: "route", profileId: office.id });
+  const rm = await fake.call(METHODS.proxyProfile, { revision: o.proxies.revision, action: "remove", id: office.id });
+  assert.match(rm.error.message, /proxy routes/);
+
+  // A new address of the site proxy: the route and .env follow, no restart.
+  const NEW = `http://u3:${SECRET}@10.0.0.9:3128`;
+  const moved = await fake.call(METHODS.proxyProfile, { revision: o.proxies.revision, action: "update", id: office.id, url: NEW });
+  assert.ok(moved.ok, moved.error?.message);
+  noSecret(moved.payload);
+  assert.equal(moved.payload.restart, "none");
+  assert.deepEqual(moved.payload.installerEnv, ["WORKBENCH_PROXY_ROUTES"]);
+  assert.equal(fake.state.config.env.vars[ROUTES], `a.example,b.example=proxy;api.anthropic.com=${NEW};*=direct`);
+  assert.equal(envKey(fake.files[ENV_FILE], "WORKBENCH_PROXY_ROUTES"), `a.example,b.example=proxy;api.anthropic.com=${NEW};*=direct`);
+});
+
+test("site proxies: an older Gateway keeps refusing a non-default proxy for a site", async () => {
+  const fake = fakeApi({
+    siteProxies: false,
+    config: { proxy: { proxyUrl: PROXY } },
+    env: { OPENCLAW_PROXY_ACTIVE: "1", HTTP_PROXY: PROXY, [BACKENDS]: `codex=${OFFICE}` },
+  });
+  const o = await fake.overview();
+  assert.equal(o.routes.siteProxies, false);
+  const office = o.proxies.list.find((p) => !p.default);
+  const r = await fake.call(METHODS.set, { name: ROUTES, revision: o.routes.editor.revision, rules: { entries: [{ key: "a.example", target: `profile:${office.id}` }] } });
+  assert.match(r.error.message, /not the default proxy.*update the OpenClaw fork/);
+  // A stored URL other than proxy.proxyUrl is reported as ignored by such a fork.
+  const stale = fakeApi({ siteProxies: false, config: { proxy: { proxyUrl: PROXY } }, env: { OPENCLAW_PROXY_ACTIVE: "1", [ROUTES]: `a.example=${OFFICE}` } });
+  assert.equal((await stale.overview()).routes.state, "invalid");
+  const fresh = fakeApi({ siteProxies: true, config: { proxy: { proxyUrl: PROXY } }, env: { OPENCLAW_PROXY_ACTIVE: "1", [ROUTES]: `a.example=${OFFICE}` } });
+  assert.equal((await fresh.overview()).routes.state, "active");
 });

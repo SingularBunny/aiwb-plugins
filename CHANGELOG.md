@@ -10,6 +10,12 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ### Added
 
+- `aiwb-fork-settings` 0.6.0: on a Gateway whose OpenClaw fork routes a site through its own proxy URL (the fork
+  feature `proxy-route-urls`), a site on the Proxy page can use any listed proxy, not only the default one; the
+  rule stores that proxy's URL, and the `.env` sync writes it to `WORKBENCH_PROXY_ROUTES` as is (the installer passes
+  it through). A new address of such a proxy updates the rule and `.env`. An older Gateway keeps the previous
+  behavior (default proxy or direct).
+
 - `aiwb-fork-settings` 0.5.0: the Proxy page turns the proxy on and off with one button, keeps named proxies (add,
   rename, change address, remove; passwords never shown), makes any of them the default and lets each CLI backend
   use any of them; the check runs through a picked proxy. Changes of the default proxy and the site rules also

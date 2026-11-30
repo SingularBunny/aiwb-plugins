@@ -96,23 +96,44 @@ export function managedProxy(config = {}, env = process.env) {
   };
 }
 
+/** Fork feature: OPENCLAW_PROXY_ROUTES URL targets route their sites through that proxy URL. */
+export const SITE_PROXIES_FEATURE = "proxy-route-urls";
+
+/**
+ * True when the fork in this Gateway process announces per-site proxy URLs (an older fork does not and
+ * drops routes naming a URL other than proxy.proxyUrl).
+ */
+export function gatewaySupportsSiteProxies(features = globalThis[Symbol.for("openclaw.fork.features")]) {
+  return typeof features?.has === "function" && features.has(SITE_PROXIES_FEATURE) === true;
+}
+
 /**
  * How the fork reads OPENCLAW_PROXY_ROUTES against the managed proxy URL:
  * unset (upstream: everything through the proxy), invalid (reason; upstream too) or active.
+ * siteProxies: the fork routes a URL target through that URL; without it a URL other than proxy.proxyUrl
+ * makes the whole value invalid.
  */
-export function routesState(raw, proxyUrl) {
+export function routesState(raw, proxyUrl, { siteProxies = false } = {}) {
   const text = raw?.trim() ?? "";
   if (!text) return { state: "unset" };
   const parsed = parseProxyRules("routes", text);
   if (parsed.error) return { state: "invalid", reason: parsed.error };
-  if (parsed.rules.some((r) => isUrlTarget(r.target) && !sameUrl(r.target, proxyUrl))) {
+  if (!siteProxies && parsed.rules.some((r) => isUrlTarget(r.target) && !sameUrl(r.target, proxyUrl))) {
     return { state: "invalid", reason: "a rule names a proxy URL other than proxy.proxyUrl; in-process routing supports one proxy URL" };
   }
   return { state: "active", rules: parsed.rules };
 }
 
-/** "proxy" or "direct" for a host under parsed routes (no rules: upstream, the proxy). */
-export function routeFor(rules, hostname) {
+/**
+ * The rule target for a host under parsed routes: proxy, direct or a proxy URL (no rules: upstream,
+ * proxy). proxyUrl: the managed proxy URL, which reads as proxy.
+ */
+export function routeTargetFor(rules, hostname, proxyUrl) {
+  const target = routeTarget(rules, hostname);
+  return target === "direct" ? "direct" : isUrlTarget(target ?? "proxy") && !sameUrl(target, proxyUrl) ? target : "proxy";
+}
+
+function routeTarget(rules, hostname) {
   const host = String(hostname).toLowerCase().replace(/\.+$/, "");
   let best;
   let fallback;
@@ -125,8 +146,12 @@ export function routeFor(rules, hostname) {
       if ((host === key || host.endsWith(`.${key}`)) && (!best || key.length > best.length)) best = { length: key.length, target: rule.target };
     }
   }
-  const target = best?.target ?? fallback;
-  return target === "direct" ? "direct" : "proxy";
+  return best?.target ?? fallback;
+}
+
+/** "proxy" or "direct" for a host under parsed routes (no rules: upstream, the proxy; a site proxy is "proxy"). */
+export function routeFor(rules, hostname) {
+  return routeTarget(rules, hostname) === "direct" ? "direct" : "proxy";
 }
 
 /**
@@ -344,7 +369,8 @@ function proxiesView(state, claude, backendsEffective) {
 export function proxyOverview(deps) {
   const state = proxyState(deps);
   const { env, configVars, managed } = state;
-  const routes = routesState(env[ROUTES], managed.url);
+  const siteProxies = deps.siteProxies === true;
+  const routes = routesState(env[ROUTES], managed.url, { siteProxies });
   const backendsRaw = env[BACKENDS]?.trim() ?? "";
   const backendsParsed = backendsRaw ? parseProxyRules("backends", backendsRaw) : { rules: [] };
   const explicit = new Map((backendsParsed.rules || []).map((r) => [r.keys[0], r.target]));
@@ -358,7 +384,12 @@ export function proxyOverview(deps) {
     }
     const host = CLI_BACKEND_API_HOSTS[id];
     if (!host) return { id, effective: "inherit", by: "default" };
-    const decision = routeActive ? routeFor(routes.rules, host) : "proxy";
+    const decision = routeActive ? routeTargetFor(routes.rules, host, managed.url) : "proxy";
+    if (isUrlTarget(decision)) {
+      // The fork gives the backend child the proxy URL its API host is routed to.
+      const profileId = findByUrl(state.registry, decision)?.id;
+      return { id, host, effective: "url", by: "route", ...(profileId ? { profileId } : {}) };
+    }
     return { id, host, effective: decision === "direct" ? "direct" : "inherit", by: routeActive ? "route" : "default" };
   });
   const view = { env, configVars };
@@ -369,6 +400,7 @@ export function proxyOverview(deps) {
     proxies: proxiesView(state, claudeCode, backendDefaults),
     routes: {
       state: routes.state, ...(routes.reason ? { reason: routes.reason } : {}),
+      siteProxies,
       effect: !managed.info.active ? "proxy-inactive" : routes.state === "active" ? "routes" : "all-through-proxy",
       editor: editorView(ROUTES, view, state.refOf("routes")),
     },

@@ -4,7 +4,7 @@ import path from "node:path";
 
 import {
   BACKENDS, ROUTES, CHECK_MAX_HOSTS, DEFAULT_CHECK_HOSTS, checkHosts, checkList, classifyError, composeRules,
-  createTransport, editableRules, hintFor, managedProxy, proxyAddress, routeFor, routesState,
+  createTransport, editableRules, gatewaySupportsSiteProxies, hintFor, managedProxy, proxyAddress, routeFor, routeTargetFor, routesState,
 } from "../fork-settings/proxy.js";
 import { METHODS, registerForkSettings } from "../fork-settings/register.js";
 import { normalizeHost as uiNormalizeHost, previewValue } from "../fork-settings/dist/control-ui/proxy.js";
@@ -72,6 +72,18 @@ test("proxy page: routes state follows the fork (unset, invalid with reason, URL
   assert.equal(routeFor(rules, "example.org"), "direct");
   assert.equal(routeFor([], "example.org"), "proxy");
   assert.equal(routeFor(routesState("a.com=direct", PROXY).rules, "b.com"), "proxy");
+  // A Gateway with per-site proxy URLs: another URL is a site proxy, not an invalid value.
+  const site = routesState(`example.com=${OTHER};x.com=${PROXY};*=direct`, PROXY, { siteProxies: true });
+  assert.equal(site.state, "active");
+  assert.equal(routeTargetFor(site.rules, "api.example.com", PROXY), OTHER);
+  assert.equal(routeTargetFor(site.rules, "x.com", PROXY), "proxy");
+  assert.equal(routeTargetFor(site.rules, "y.org", PROXY), "direct");
+  assert.equal(routeTargetFor([], "y.org", PROXY), "proxy");
+  assert.equal(routeFor(site.rules, "api.example.com"), "proxy");
+  // The fork announces the feature in a process-wide set.
+  assert.equal(gatewaySupportsSiteProxies(new Set(["proxy-route-urls"])), true);
+  assert.equal(gatewaySupportsSiteProxies(new Set()), false);
+  assert.equal(gatewaySupportsSiteProxies(undefined), false);
 });
 
 test("proxy page: route editing round-trip keeps URL targets server side and validates hosts", () => {
