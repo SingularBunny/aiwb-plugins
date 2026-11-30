@@ -12,7 +12,8 @@
 //            a safe integer above `above` (upstream's own bound) or `unlimited`, anything else as unset;
 //            `set` accepts above+1..max or `unlimited`.
 //   routes — `<host suffix>,<host suffix>=<proxy|direct|URL>;*=<proxy|direct|URL>`: which hosts use the
-//            managed proxy (proxy.proxyUrl). A URL target must equal proxy.proxyUrl in the fork.
+//            managed proxy (proxy.proxyUrl). A URL target equal to proxy.proxyUrl means proxy; another URL
+//            is a per-site proxy (fork feature `proxy-route-urls`; an older fork rejects the value).
 //   backends — `<CLI backend id>=<proxy|direct|URL>;…`: proxy env of CLI agent backend children.
 //            routes and backends may hold proxy URLs with credentials: every value shown or logged
 //            has URL targets replaced by `<proxy URL>`.
