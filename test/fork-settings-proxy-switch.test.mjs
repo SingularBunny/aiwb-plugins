@@ -363,3 +363,9 @@ test("site proxies: an older Gateway keeps refusing a non-default proxy for a si
   const fresh = fakeApi({ siteProxies: true, config: { proxy: { proxyUrl: PROXY } }, env: { OPENCLAW_PROXY_ACTIVE: "1", [ROUTES]: `a.example=${OFFICE}` } });
   assert.equal((await fresh.overview()).routes.state, "active");
 });
+
+test("a proxy password may hold the rule separator and $: both are percent-encoded", async () => {
+  const { validateProxyUrl } = await import("../fork-settings/proxy-profiles.js");
+  assert.deepEqual(validateProxyUrl("http://u:a;b${c}=d@proxy.test:1"), { url: "http://u:a%3Bb%24{c}=d@proxy.test:1" });
+  assert.deepEqual(validateProxyUrl("http://u:a%3Bb@proxy.test:1"), { url: "http://u:a%3Bb@proxy.test:1" });
+});

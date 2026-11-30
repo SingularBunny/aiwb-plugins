@@ -59,7 +59,8 @@ export const hasCredentials = (raw) => Boolean(httpUrl(raw ?? "")?.username || h
 
 /**
  * Checks a proxy URL typed on the page: http(s), a host, no path beyond `/`, no query or fragment,
- * no spaces or quotes (it is also written to .env). Returns { url } (trimmed, as typed) or { error }
+ * no spaces or quotes (it is also written to .env). `;` (the rule separator) and `$` (config and .env
+ * substitution) are percent-encoded, so a password may hold them. Returns { url } or { error }
  * (the error never quotes the URL).
  */
 export function validateProxyUrl(raw) {
@@ -70,7 +71,7 @@ export function validateProxyUrl(raw) {
   const url = httpUrl(text);
   if (!url) return { error: "the proxy address must be an http:// or https:// URL with a host, e.g. http://127.0.0.1:3128" };
   if ((url.pathname && url.pathname !== "/") || url.search || url.hash) return { error: "the proxy address takes no path, query or fragment" };
-  return { url: text };
+  return { url: text.replaceAll(";", "%3B").replaceAll("$", "%24") };
 }
 
 /** Checks a proxy name: 1..MAX_NAME printable characters, unique (any case) among `others`. */
