@@ -1,17 +1,21 @@
-// Proxy page data: the managed proxy (proxy.proxyUrl, shown as scheme://host:port only), the fork's
-// OPENCLAW_PROXY_ROUTES and OPENCLAW_CLI_BACKEND_PROXY as editable per-host / per-backend lists, and a
-// reachability check of hosts directly and through the managed proxy.
+// Proxy page data: the managed proxy (proxy.proxyUrl, shown as scheme://host:port only), the named
+// proxies (proxy-profiles.js), the fork's OPENCLAW_PROXY_ROUTES and OPENCLAW_CLI_BACKEND_PROXY as
+// editable per-host / per-backend lists, and a reachability check of hosts directly and through a proxy.
 //
 // Proxy URLs may hold credentials. Nothing here returns one: the address is scheme://host:port, URL
-// targets of rules are referred to as `url:<n>` (the n-th distinct URL of the stored value) and the
-// server puts the original URL back when the edited list is saved. A list is saved only against
-// the revision it was read at (an HMAC of the stored value with a per-process key, not a plain hash).
+// targets of rules are referred to as `profile:<id>` (a listed proxy) or, without a list, `url:<n>`
+// (the n-th distinct URL of the stored value), and the server puts the URL back when the edited list
+// is saved. A list is saved only against the revision it was read at (an HMAC of the stored value
+// with a per-process key, not a plain hash).
 import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 
+import {
+  addressOf, findByUrl, hasCredentials, loadProfiles, proxyRegistry, ruleUses, sameUrl as sameProxyUrl,
+} from "./proxy-profiles.js";
 import { parseProxyRules, redactProxyRules } from "./settings.js";
 
 export const ROUTES = "OPENCLAW_PROXY_ROUTES";
@@ -130,7 +134,7 @@ export function routeFor(rules, hostname) {
  * fallback (`*` target, routes only; null = none) and the distinct URLs (server side only).
  * A key named twice keeps its first rule (the fork's match takes the first of equal length).
  */
-export function editableRules(kind, raw) {
+export function editableRules(kind, raw, { refOf } = {}) {
   const parsed = parseProxyRules(kind, raw ?? "");
   if (parsed.error) return { error: parsed.error, entries: [], fallback: null, urls: [] };
   const urls = [];
@@ -138,7 +142,7 @@ export function editableRules(kind, raw) {
     if (!isUrlTarget(target)) return target;
     let i = urls.indexOf(target);
     if (i < 0) i = urls.push(target) - 1;
-    return `url:${i}`;
+    return refOf?.(target) ?? `url:${i}`;
   };
   const entries = [];
   let fallback = null;
@@ -152,11 +156,12 @@ export function editableRules(kind, raw) {
 }
 
 /**
- * Builds the value from an edited list. entries: [{ key, target: proxy|direct|url:<n> }]; fallback:
- * null|proxy|direct|url:<n> (routes only). urls: the distinct URLs of the stored value. Returns
- * { raw } ("" when nothing is left: unset) or { error }. Hosts sharing a target share a rule; `*` is last.
+ * Builds the value from an edited list. entries: [{ key, target: proxy|direct|url:<n>|profile:<id> }];
+ * fallback: null|proxy|direct|url:<n>|profile:<id> (routes only). urls: the distinct URLs of the stored
+ * value. resolveProfile(id, kind) → { value } (a URL, or proxy for the default proxy) or { error }.
+ * Returns { raw } ("" when nothing is left: unset) or { error }. Hosts sharing a target share a rule; `*` is last.
  */
-export function composeRules(kind, edit, urls = []) {
+export function composeRules(kind, edit, urls = [], { resolveProfile } = {}) {
   const list = Array.isArray(edit?.entries) ? edit.entries : null;
   if (!list) return { error: "entries must be a list" };
   if (list.length > 500) return { error: "too many entries" };
@@ -165,7 +170,12 @@ export function composeRules(kind, edit, urls = []) {
     if (text === "proxy" || text === "direct") return { value: text };
     const m = /^url:(\d+)$/.exec(text);
     if (m && Number(m[1]) < urls.length) return { value: urls[Number(m[1])] };
-    return { error: `${what}: the target must be proxy or direct${urls.length ? " (or a URL kept from the stored value)" : ""}` };
+    const p = /^profile:([a-z0-9-]{3,40})$/.exec(text);
+    if (p && resolveProfile) {
+      const r = resolveProfile(p[1], kind);
+      return r.error ? { error: `${what}: ${r.error}` } : r;
+    }
+    return { error: `${what}: the target must be proxy or direct${resolveProfile ? " or a listed proxy" : urls.length ? " (or a URL kept from the stored value)" : ""}` };
   };
   const groups = new Map();
   const seen = new Set();
@@ -204,10 +214,10 @@ export function baseValue(name, { env = process.env, configVars = {} } = {}) {
   return configured !== undefined && configured !== null ? String(configured) : env[name] ?? "";
 }
 
-function editorView(name, deps) {
+function editorView(name, deps, refOf) {
   const kind = KIND_OF[name];
   const base = baseValue(name, deps);
-  const { entries, fallback, error } = editableRules(kind, base);
+  const { entries, fallback, error } = editableRules(kind, base, { refOf });
   const processValue = deps.env[name];
   const configured = deps.configVars[name];
   const overridden = processValue !== undefined && processValue.trim() !== "" && configured !== undefined && String(configured) !== processValue;
@@ -223,8 +233,11 @@ function editorView(name, deps) {
   };
 }
 
-/** Booleans per key: is it set (non-empty) in the env block of Claude Code's settings.json. Never values. */
-export function claudeCodeProxy({ env = process.env, home = os.homedir(), read = readFileSync, exists = existsSync } = {}) {
+/**
+ * Booleans per key: is it set (non-empty) in the env block of Claude Code's settings.json. Never values;
+ * matchUrl(url) → a listed proxy id for HTTPS_PROXY (or HTTP_PROXY), returned as profileId.
+ */
+export function claudeCodeProxy({ env = process.env, home = os.homedir(), read = readFileSync, exists = existsSync, matchUrl } = {}) {
   const dir = env.CLAUDE_CONFIG_DIR?.trim();
   const file = dir ? path.join(dir, "settings.json") : path.join(home, ".claude", "settings.json");
   const label = dir ? "$CLAUDE_CONFIG_DIR/settings.json" : "~/.claude/settings.json";
@@ -233,7 +246,9 @@ export function claudeCodeProxy({ env = process.env, home = os.homedir(), read =
   try {
     const block = JSON.parse(read(file, "utf8"))?.env;
     for (const k of CLAUDE_PROXY_KEYS) keys[k] = typeof block?.[k] === "string" && block[k].trim() !== "";
-    return { file: label, found: true, keys };
+    const used = [block?.HTTPS_PROXY, block?.HTTP_PROXY].find((v) => typeof v === "string" && v.trim());
+    const profileId = used && matchUrl ? matchUrl(used.trim()) : undefined;
+    return { file: label, found: true, keys, ...(profileId ? { profileId } : {}) };
   } catch {
     return { file: label, found: true, keys, error: "not readable JSON" };
   }
@@ -262,11 +277,73 @@ export function installerProxyKeys(deps = {}) {
   return { ...read, rewritesRoutes: Boolean(!read.error && (read.keys.WORKBENCH_PROXY_URL || read.keys.WORKBENCH_PROXY_ROUTES)) };
 }
 
-/** Everything the Proxy page shows. deps: { config, env, configVars, home, read, exists }. */
-export function proxyOverview(deps) {
+/**
+ * The proxy settings as the server sees them (URLs included: server side only). deps: { config, env,
+ * configVars, home, read, exists }. registry: the listed proxies; defaultProfile: the one in
+ * proxy.proxyUrl (or OPENCLAW_PROXY_URL); revision: an HMAC over everything the proxy writes change.
+ */
+export function proxyState(deps = {}) {
   const env = deps.env ?? process.env;
   const configVars = deps.configVars ?? {};
-  const managed = managedProxy(deps.config ?? {}, env);
+  const config = deps.config ?? {};
+  const managed = managedProxy(config, env);
+  const routesBase = baseValue(ROUTES, { env, configVars });
+  const backendsBase = baseValue(BACKENDS, { env, configVars });
+  const loaded = loadProfiles(deps);
+  const uses = [
+    ...(managed.url ? [{ url: managed.url, kind: "managed" }] : []),
+    ...ruleUses("backends", backendsBase), ...ruleUses("backends", env[BACKENDS]),
+    ...ruleUses("routes", routesBase), ...ruleUses("routes", env[ROUTES]),
+  ];
+  const registry = proxyRegistry({ stored: loaded.proxies, uses, managedSource: managed.info.source });
+  const defaultProfile = managed.url ? findByUrl(registry, managed.url) ?? null : null;
+  const revision = revisionOf(JSON.stringify([loaded.text, config?.proxy?.proxyUrl ?? null, config?.proxy?.enabled ?? null,
+    env.OPENCLAW_PROXY_URL ?? null, routesBase, backendsBase]));
+  /** Rule target of a URL: routes name the default proxy `proxy`, anything else is profile:<id>. */
+  const refOf = (kind) => (url) => {
+    if (kind === "routes" && managed.url && sameProxyUrl(url, managed.url)) return "proxy";
+    const p = findByUrl(registry, url);
+    return p ? `profile:${p.id}` : undefined;
+  };
+  return { env, configVars, config, managed, routesBase, backendsBase, loaded, registry, defaultProfile, revision, refOf };
+}
+
+/** Restart semantics of a proxy.* change: automatic (gateway.reload hybrid, the default) or manual (off). */
+export const restartMode = (config) => (config?.gateway?.reload?.mode === "off" ? "manual" : "automatic");
+
+/** The listed proxies as the page sees them: no URL, scheme://host:port and what uses each. */
+function proxiesView(state, claude, backendsEffective) {
+  const { registry, defaultProfile, managed, env } = state;
+  const routeUses = ruleUses("routes", env[ROUTES]);
+  const list = registry.map((p) => {
+    const usedBy = [];
+    if (p === defaultProfile) usedBy.push("default");
+    for (const b of backendsEffective) if (b.profileId === p.id) usedBy.push(`backend:${b.id}`);
+    for (const r of routeUses) if (sameProxyUrl(r.url, p.url) && p !== defaultProfile) usedBy.push(`route:${r.key}`);
+    if (claude.profileId === p.id) usedBy.push("claude-code");
+    return { id: p.id, name: p.name, address: addressOf(p.url), credentials: hasCredentials(p.url), stored: p.stored,
+      default: p === defaultProfile, usedBy };
+  });
+  const active = managed.info.active;
+  const runningUrl = env.HTTP_PROXY || env.HTTPS_PROXY;
+  const pendingRestart = managed.info.enabled !== active
+    || Boolean(active && managed.url && runningUrl && !sameProxyUrl(runningUrl, managed.url));
+  return {
+    revision: state.revision,
+    list,
+    defaultId: defaultProfile?.id ?? null,
+    enabled: managed.info.enabled,
+    switchedOff: state.config?.proxy?.enabled === false,
+    restart: restartMode(state.config),
+    pendingRestart,
+    ...(state.loaded.error ? { fileError: state.loaded.error } : {}),
+  };
+}
+
+/** Everything the Proxy page shows. deps: { config, env, configVars, home, read, exists }. */
+export function proxyOverview(deps) {
+  const state = proxyState(deps);
+  const { env, configVars, managed } = state;
   const routes = routesState(env[ROUTES], managed.url);
   const backendsRaw = env[BACKENDS]?.trim() ?? "";
   const backendsParsed = backendsRaw ? parseProxyRules("backends", backendsRaw) : { rules: [] };
@@ -275,27 +352,33 @@ export function proxyOverview(deps) {
   const backendIds = [...new Set([...Object.keys(CLI_BACKEND_API_HOSTS), ...explicit.keys()])];
   const backendDefaults = backendIds.map((id) => {
     const target = explicit.get(id);
-    if (target) return { id, effective: isUrlTarget(target) ? "url" : target === "proxy" ? "proxy" : "direct", by: "explicit" };
+    if (target) {
+      const profileId = isUrlTarget(target) ? findByUrl(state.registry, target)?.id : undefined;
+      return { id, effective: isUrlTarget(target) ? "url" : target === "proxy" ? "proxy" : "direct", by: "explicit", ...(profileId ? { profileId } : {}) };
+    }
     const host = CLI_BACKEND_API_HOSTS[id];
     if (!host) return { id, effective: "inherit", by: "default" };
     const decision = routeActive ? routeFor(routes.rules, host) : "proxy";
     return { id, host, effective: decision === "direct" ? "direct" : "inherit", by: routeActive ? "route" : "default" };
   });
   const view = { env, configVars };
+  const matchUrl = (url) => findByUrl(state.registry, url)?.id;
+  const claudeCode = claudeCodeProxy({ ...deps, matchUrl });
   return {
     proxy: managed.info,
+    proxies: proxiesView(state, claudeCode, backendDefaults),
     routes: {
       state: routes.state, ...(routes.reason ? { reason: routes.reason } : {}),
       effect: !managed.info.active ? "proxy-inactive" : routes.state === "active" ? "routes" : "all-through-proxy",
-      editor: editorView(ROUTES, view),
+      editor: editorView(ROUTES, view, state.refOf("routes")),
     },
     backends: {
       state: !backendsRaw ? "unset" : backendsParsed.error ? "invalid" : "active",
       ...(backendsParsed.error ? { reason: backendsParsed.error } : {}),
       effective: backendDefaults,
-      editor: editorView(BACKENDS, view),
+      editor: editorView(BACKENDS, view, state.refOf("backends")),
     },
-    claudeCode: claudeCodeProxy(deps),
+    claudeCode,
     installer: installerProxyKeys(deps),
     checkDefaults: DEFAULT_CHECK_HOSTS,
   };
@@ -383,7 +466,7 @@ const open = (r) => reached(r) && !BLOCK_STATUSES.has(r.status);
 /** What a direct / proxied result pair suggests for a host under its current route. */
 export function hintFor(direct, proxied, route) {
   if (!proxied || proxied.skipped) {
-    return open(direct) ? null : { code: "no-proxy", text: "fails directly; no managed proxy to compare" };
+    return open(direct) ? null : { code: "no-proxy", text: "fails directly; no proxy to compare" };
   }
   if (!open(direct) && open(proxied)) {
     const how = reached(direct) ? `HTTP ${direct.status}` : direct.error;
@@ -443,7 +526,7 @@ export async function checkHosts({ hosts, transport, route = () => "proxy", conc
   const results = await pool(hosts, concurrency, async ({ host, from }) => {
     const [direct, proxied] = await Promise.all([
       probe(transport, host, "direct", now),
-      transport.hasProxy ? probe(transport, host, "proxy", now) : Promise.resolve({ skipped: "no managed proxy URL" }),
+      transport.hasProxy ? probe(transport, host, "proxy", now) : Promise.resolve({ skipped: "no proxy URL" }),
     ]);
     const r = route(host);
     return { host, from, route: r, direct, proxy: proxied, hint: hintFor(direct, proxied, r) };

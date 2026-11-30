@@ -10,6 +10,10 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ### Added
 
+- `aiwb-fork-settings` 0.5.0: the Proxy page turns the proxy on and off with one button, keeps named proxies (add,
+  rename, change address, remove; passwords never shown), makes any of them the default and lets each CLI backend
+  use any of them; the check runs through a picked proxy. Changes of the default proxy and the site rules also
+  update `WORKBENCH_PROXY_URL` / `WORKBENCH_PROXY_ROUTES` in `.env`, so a reinstall keeps them.
 - `aiwb-proxy-pool` 0.2.1: stopping the service (a plugin reload) ends open tunnels and a running refresh at once
   (proxybroker2 is killed, checks stop); before, a reload timed out waiting for them and the Gateway refused further
   plugin reloads until restarted.

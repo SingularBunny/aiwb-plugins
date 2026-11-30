@@ -16,7 +16,9 @@ The plugin also adds two Control UI pages: **Proxy** (see [Proxy page](#proxy-pa
 | `aiwb-fork-settings.set` | `operator.admin` | `{name, value}` or `{name, rules, revision}`; `dryRun` | checks the value and writes `env.vars.<name>` |
 | `aiwb-fork-settings.unset` | `operator.admin` | `{name}`; `dryRun` | removes `env.vars.<name>`; the default applies again |
 | `aiwb-fork-settings.proxy` | `operator.read` | — | Proxy page data: managed proxy, routes and CLI backend proxy as editable lists, Claude Code and installer proxy keys (booleans) |
-| `aiwb-fork-settings.proxyCheck` | `operator.admin` | `{hosts?}` | HTTPS HEAD to each host directly and through the managed proxy |
+| `aiwb-fork-settings.proxyCheck` | `operator.admin` | `{hosts?, via?}` | HTTPS HEAD to each host directly and through a listed proxy (`via`: its id; default: the default proxy) |
+| `aiwb-fork-settings.proxyUse` | `operator.admin` | `{revision, enabled?, defaultId?}`; `dryRun` | turns the managed proxy on/off (`proxy.enabled`) and makes a listed proxy the default (`proxy.proxyUrl`); the Gateway restarts to apply it |
+| `aiwb-fork-settings.proxyProfile` | `operator.admin` | `{revision, action: add\|update\|remove, id?, name?, url?}`; `dryRun` | the named proxy list: add, rename, change address (rules that use the proxy follow), remove (refused while in use) |
 | `aiwb-fork-settings.chatFiles` | `operator.read` | — | Chat files page data: folders per scope with their check on disk, agents, what is in effect, installer key (boolean) |
 | `aiwb-fork-settings.checkFolder` | `operator.admin` | `{path}` | checks one folder on the Gateway's disk: `ok`, `missing`, `not-dir`, `relative`, `root`, `home`, `separator` |
 
@@ -88,36 +90,61 @@ A Control UI page (tab **Proxy**, `dist/control-ui/proxy.js`, hand-written, no b
 Custom plugin UI (`gateway.controlUi.experimental.customPlugins: true`; the ai-workbench installer turns
 it on). Viewing needs `operator.read`; saving and the check need `operator.admin`.
 
-- **Managed proxy** — address as `scheme://host:port` (never credentials, path or query), whether it is
-  configured (`proxy.proxyUrl` or `OPENCLAW_PROXY_URL`), enabled (`proxy.enabled` is not `false`) and
-  active in this Gateway process (`OPENCLAW_PROXY_ACTIVE`), and the state of the fork routes: `active`,
-  `invalid` with the reason (the fork then sends everything through the proxy) or `unset` (upstream:
-  everything through the proxy).
-- **Proxy routes** — `OPENCLAW_PROXY_ROUTES` as a list of host suffixes with a target (`proxy` or
-  `direct`) and the rule for everything else (`*`). Hosts are added, retargeted and removed on the page;
-  **Save…** shows the resulting value and writes it through `set` after confirmation. An empty list
-  removes the setting.
-- **CLI backend proxy** — which proxy each CLI backend child gets now (explicit entry, the route of its
-  API host — `claude-cli` follows `api.anthropic.com` — or the Gateway proxy env) and
-  `OPENCLAW_CLI_BACKEND_PROXY` as an editable list of backend ids.
-- **Check** — `proxyCheck` for the route hosts, hosts typed on the page and common provider hosts
+The page follows the shape of browser proxy switchers (SwitchyOmega, FoxyProxy): an on/off switch and
+the proxy in use at the top, a list of named proxies, and per-site / per-backend rules that pick one.
+
+- **Proxy (switch)** — ON/OFF with **Turn on** / **Turn off** (`proxyUse`, `proxy.enabled`), the default
+  proxy (`proxy.proxyUrl`) with **Use this proxy**, and a notice while a change waits for the restart.
+  Turning off lists what keeps a proxy anyway: CLI backends with their own proxy and Claude Code's
+  `settings.json`. **Details** shows the address (`scheme://host:port`), `proxy.enabled`, whether the
+  proxy is active in this Gateway process (`OPENCLAW_PROXY_ACTIVE`), the state of the site rules and
+  the loopback mode.
+- **Proxies** — every proxy by name with its `scheme://host:port`, a *password* mark when the address
+  has credentials, and what uses it. **Add proxy** (name and address), **Edit** (rename; a new address
+  is typed, never shown), **Make default**, **Remove** (only when nothing uses it). The list lives in
+  `<state>/workbench/fork-settings-proxies.json` (mode 600). A proxy URL in use but not in the file
+  (`proxy.proxyUrl`, `OPENCLAW_PROXY_URL`, a URL in a rule) is listed too; the first change stores all.
+- **Sites** — `OPENCLAW_PROXY_ROUTES` as host suffixes with a target (the default proxy or `direct`)
+  and the rule for every other site (`*`). OpenClaw's in-process router holds one proxy URL, so a site
+  cannot pick a non-default proxy (the fork would reject the whole rule set); make that proxy the default
+  instead. **Save…** shows the resulting value and writes it through `set` after confirmation.
+- **CLI backend proxy** — which proxy each CLI backend child gets now and `OPENCLAW_CLI_BACKEND_PROXY` as
+  an editable list: the Gateway proxy env, `direct` or any listed proxy (written as its URL).
+- **Check** — `proxyCheck` for the site hosts, hosts typed on the page and common provider hosts
   (`openrouter.ai`, `api.anthropic.com`, `api.openai.com`, `clawhub.ai`, `api.telegram.org`,
-  `api.github.com`, `registry.npmjs.org`, `generativelanguage.googleapis.com`).
+  `api.github.com`, `registry.npmjs.org`, `generativelanguage.googleapis.com`), directly and through the
+  proxy picked next to **Check** (the default one unless another is picked; also while the proxy is off).
 - **Claude Code** — whether `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are set in the `env` block of
-  `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set). Only booleans; the file is not
-  edited here (the installer key `WORKBENCH_CLAUDE_CODE_PROXY` writes it).
-- **Installer notice** — when `~/.openclaw/.env` sets `WORKBENCH_PROXY_URL` or `WORKBENCH_PROXY_ROUTES`,
-  each install writes the routes again (from `WORKBENCH_PROXY_HOSTS` / `WORKBENCH_PROXY_ROUTES`), so page
-  edits last only until then unless the `.env` key is updated too. `set`/`unset` of
-  `OPENCLAW_PROXY_ROUTES` report this as `installerNote`. The plugin reads key presence only and never
-  writes the file.
+  `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set) and which listed proxy
+  `HTTPS_PROXY` is. Not edited here (the installer key `WORKBENCH_CLAUDE_CODE_PROXY` writes it).
+
+### When a change applies
+
+- On/off and the default proxy or its address (`proxy.*`): a Gateway restart. With the default
+  `gateway.reload.mode` (hybrid) the Gateway restarts by itself after the write, waiting for running agent
+  turns as for any restart-requiring config change; with reload `off`, restart it yourself.
+- Site rules and the CLI backend proxy (`env.vars`): without a restart, on the next connection or the
+  next CLI backend run (fork hot env reload).
+- The proxy list itself changes no config.
+
+### Surviving a reinstall
+
+The installer rewrites `proxy.proxyUrl` and `env.vars.OPENCLAW_PROXY_ROUTES` from `WORKBENCH_PROXY_URL`,
+`WORKBENCH_PROXY_HOSTS` and `WORKBENCH_PROXY_ROUTES` in `~/.openclaw/.env` on each install. When that file
+sets `WORKBENCH_PROXY_URL` or `WORKBENCH_PROXY_ROUTES`, every page change of the default proxy, its address
+or the site rules also writes `WORKBENCH_PROXY_URL` and `WORKBENCH_PROXY_ROUTES` there (URL targets as
+`proxy`, unset rules as `*=proxy`): only those lines change, other lines and the file mode stay, the file is
+replaced by an atomic rename. `WORKBENCH_PROXY_ROUTES` wins over `WORKBENCH_PROXY_HOSTS` in the installer;
+a profile `ENV` that sets `WORKBENCH_PROXY_ROUTES` still wins over `.env`. The answers name the keys
+written (`installerEnv`), never values. `proxy.enabled`, the proxy list and `OPENCLAW_CLI_BACKEND_PROXY`
+are not installer keys and stay as they are.
 
 ### Editing without proxy URLs
 
 `proxy` returns each list as `entries: [{key, target}]` (plus `fallback` for routes) and an opaque
-`revision`. A URL target is returned as `url:<n>` (the n-th distinct URL of the stored value), never as
-the URL. `set` with `{name, rules: {entries, fallback}, revision}` builds the value: hosts sharing a
-target share a rule, `*` comes last, `url:<n>` is replaced by the stored URL on the Gateway. A
+`revision`. A URL target is returned as `profile:<id>` (a listed proxy; in routes the default proxy is
+`proxy`), never as the URL; `url:<n>` (the n-th distinct URL of the stored value) is still accepted. `set` with `{name, rules: {entries, fallback}, revision}` builds the value: hosts sharing a
+target share a rule, `*` comes last, `profile:<id>` and `url:<n>` are replaced by the URL on the Gateway. A
 `revision` that no longer matches the stored value (`env.vars`, else the process environment) is
 refused with `CONFLICT`. The revision is an HMAC with a per-process random key, so it reveals nothing
 about the value.
@@ -130,13 +157,13 @@ openclaw gateway call aiwb-fork-settings.set --json --params \
 
 ### Check
 
-For each host, `https://<host>/` gets an HTTPS `HEAD` directly and through the managed proxy, with an
+For each host, `https://<host>/` gets an HTTPS `HEAD` directly and through a proxy (`via`, else the default), with an
 8 s timeout, up to 6 hosts at a time and at most 40 hosts. One check runs at a time.
 
 - Direct requests use an undici `Agent` of their own: no proxy, `HTTP(S)_PROXY` ignored, and an explicit
   dispatcher is not replaced by the Gateway's process-wide proxy routing.
-- Proxied requests use an undici `ProxyAgent` to `proxy.proxyUrl`, read on the Gateway (the CA of
-  `proxy.tls.caFile` is trusted for the proxy). Without a proxy URL only the direct path runs.
+- Proxied requests use an undici `ProxyAgent` to the picked proxy's URL, read on the Gateway (the CA of
+  `proxy.tls.caFile` is trusted for the default proxy). Without a proxy URL only the direct path runs.
 - undici comes from OpenClaw itself: a plugin linked from its folder has no `node_modules`.
 
 Each path answers with the HTTP status (any status means reachable; `403`/`451` may be a region block)

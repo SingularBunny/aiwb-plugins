@@ -146,3 +146,21 @@
   gap: var(--space-3, 12px);
   font-size: 13px;
 }
+
+.aiwb-proxy__switch {
+  padding: var(--space-4, 16px);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg, 12px);
+}
+
+.aiwb-proxy__switch p { margin: 0; }
+.aiwb-proxy__switch h2 .aiwb-proxy__badge { font-size: 13px; vertical-align: middle; }
+
+.aiwb-proxy__details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+.aiwb-proxy__details[open] summary { margin-bottom: var(--space-2, 8px); }
+
+.aiwb-proxy__field {
+  display: grid;
+  gap: 4px;
+  font-size: 13px;
+}

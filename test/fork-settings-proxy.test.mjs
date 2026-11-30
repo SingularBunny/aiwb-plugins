@@ -17,6 +17,7 @@ const OTHER = `http://other:${SECRET}@10.0.0.5:8080`;
 function fakeApi({ config = {}, env = {}, files = {}, makeTransport } = {}) {
   const methods = {};
   const writes = [];
+  const fileWrites = [];
   const descriptors = [];
   const state = { config: structuredClone(config) };
   const api = {
@@ -36,12 +37,14 @@ function fakeApi({ config = {}, env = {}, files = {}, makeTransport } = {}) {
     env, home: "/home/test",
     exists: (f) => f in files,
     read: (f) => { if (!(f in files)) throw new Error("ENOENT"); return files[f]; },
+    write: (f, text, mode) => { files[f] = text; fileWrites.push({ file: f, mode }); },
+    writeEnv: (f, text) => { files[f] = text; fileWrites.push({ file: f, env: true }); },
     makeTransport,
   });
   const call = (name, params = {}) => new Promise((resolve) => {
     methods[name].handler({ params, respond: (ok, payload, error) => resolve({ ok, payload, error }) });
   });
-  return { methods, writes, call, state, descriptor: () => descriptors[0], descriptors };
+  return { methods, writes, fileWrites, files, call, state, descriptor: () => descriptors[0], descriptors };
 }
 
 test("proxy page: address is scheme://host:port only, never credentials or path", () => {
@@ -121,17 +124,30 @@ test("proxy page: the overview shows no proxy URL, and Claude Code and installer
   const { ok, payload } = await call(METHODS.proxy);
   assert.ok(ok);
   const text = JSON.stringify(payload);
-  assert.ok(!text.includes(SECRET) && !text.includes("10.0.0.5") && !text.includes("localhost\""), text);
+  // Addresses are scheme://host:port only: no password, user name or other settings.json value.
+  assert.ok(!text.includes(SECRET) && !text.includes("other:") && !text.includes("user:") && !text.includes("localhost\""), text);
   assert.equal(payload.proxy.address, "http://127.0.0.1:3128");
   assert.equal(payload.routes.state, "active");
   assert.equal(payload.routes.effect, "routes");
   assert.equal(payload.routes.editor.raw, "anthropic.com=<proxy URL>;*=direct");
-  assert.deepEqual(payload.routes.editor.entries, [{ key: "anthropic.com", target: "url:0" }]);
+  // A URL target equal to the managed proxy is the default proxy: `proxy`.
+  assert.deepEqual(payload.routes.editor.entries, [{ key: "anthropic.com", target: "proxy" }]);
   assert.equal(payload.routes.editor.source, "env.vars");
   assert.deepEqual(Object.fromEntries(payload.backends.effective.map((b) => [b.id, [b.effective, b.by]])), {
     "claude-cli": ["inherit", "route"], "google-gemini-cli": ["url", "explicit"], "codex-cli": ["direct", "route"], codex: ["direct", "route"],
   });
-  assert.deepEqual(payload.claudeCode, { file: "~/.claude/settings.json", found: true, keys: { HTTPS_PROXY: true, HTTP_PROXY: false, NO_PROXY: true } });
+  // Claude Code's HTTPS_PROXY is matched against the listed proxies server side: only the id comes back.
+  assert.deepEqual(payload.claudeCode, { file: "~/.claude/settings.json", found: true, keys: { HTTPS_PROXY: true, HTTP_PROXY: false, NO_PROXY: true },
+    profileId: payload.proxies.defaultId });
+  // Proxies in use are listed: the managed one (default) and the backend's own; no URL, only scheme://host:port.
+  assert.deepEqual(payload.proxies.list.map((p) => [p.name, p.address, p.credentials, p.stored, p.default, p.usedBy]), [
+    ["Default", "http://127.0.0.1:3128", true, false, true, ["default", "claude-code"]],
+    ["Proxy 1", "http://10.0.0.5:8080", true, false, false, ["backend:google-gemini-cli"]],
+  ]);
+  assert.equal(payload.backends.effective.find((b) => b.id === "google-gemini-cli").profileId, payload.proxies.list[1].id);
+  assert.equal(payload.proxies.enabled, true);
+  assert.equal(payload.proxies.restart, "automatic");
+  assert.equal(payload.proxies.pendingRestart, false);
   assert.deepEqual(payload.installer.keys, { WORKBENCH_PROXY_URL: true, WORKBENCH_PROXY_HOSTS: false, WORKBENCH_PROXY_ROUTES: false, WORKBENCH_CLAUDE_CODE_PROXY: false });
   assert.equal(payload.installer.rewritesRoutes, true);
   assert.deepEqual(payload.checkDefaults, DEFAULT_CHECK_HOSTS);
@@ -150,15 +166,21 @@ test("proxy page: saving an edited list writes the original URL, dry run writes 
 
   const preview = await fake.call(METHODS.set, { name: ROUTES, rules, revision, dryRun: true });
   assert.ok(preview.ok, preview.error?.message);
-  assert.equal(preview.payload.stored, "example.com=<proxy URL>;models.example.io=proxy;*=direct");
+  assert.equal(preview.payload.stored, "example.com,models.example.io=proxy;*=direct");
   assert.equal(preview.payload.dryRun, true);
-  assert.match(preview.payload.installerNote, /next install/);
+  // The installer rewrites the routes from .env: saving brings WORKBENCH_PROXY_ROUTES in line.
+  assert.deepEqual(preview.payload.installerEnv, ["WORKBENCH_PROXY_ROUTES"]);
+  assert.equal(preview.payload.installerEnvDryRun, true);
   assert.equal(fake.writes.length, 0);
+  assert.equal(fake.fileWrites.length, 0);
 
   const saved = await fake.call(METHODS.set, { name: ROUTES, rules, revision });
   assert.ok(saved.ok);
   assert.ok(!JSON.stringify(saved.payload).includes(SECRET));
-  assert.equal(fake.state.config.env.vars[ROUTES], `example.com=${PROXY};models.example.io=proxy;*=direct`);
+  assert.equal(fake.state.config.env.vars[ROUTES], "example.com,models.example.io=proxy;*=direct");
+  assert.deepEqual(saved.payload.installerEnv, ["WORKBENCH_PROXY_ROUTES"]);
+  assert.equal(fake.files[path.join("/home/test", ".openclaw", ".env")],
+    "WORKBENCH_PROXY_HOSTS=example.com\nWORKBENCH_PROXY_URL=http://127.0.0.1:3128\nWORKBENCH_PROXY_ROUTES='example.com,models.example.io=proxy;*=direct'\n");
 
   // The stored value changed (env.vars now differs from what was read): the old revision is refused.
   const stale = await fake.call(METHODS.set, { name: ROUTES, rules, revision });
@@ -170,6 +192,8 @@ test("proxy page: saving an edited list writes the original URL, dry run writes 
   const cleared = await fake.call(METHODS.set, { name: ROUTES, rules: { entries: [], fallback: null }, revision: fresh });
   assert.ok(cleared.ok && cleared.payload.unset);
   assert.ok(!(ROUTES in fake.state.config.env.vars));
+  // Unset routes are everything through the proxy; for the installer that is *=proxy (not WORKBENCH_PROXY_HOSTS).
+  assert.match(fake.files[path.join("/home/test", ".openclaw", ".env")], /^WORKBENCH_PROXY_ROUTES='\*=proxy'$/m);
 
   // Validation errors and rules for other settings.
   const bad = await fake.call(METHODS.set, { name: ROUTES, rules: { entries: [{ key: "not a host", target: "proxy" }] },
@@ -263,7 +287,7 @@ test("proxy check: every host direct and via proxy with bounded concurrency, thr
   // Without a proxy URL only the direct path runs.
   const direct = await checkHosts({ hosts: [{ host: "a.example", from: "extra" }],
     transport: { hasProxy: false, request: async () => ({ status: 204 }) } });
-  assert.deepEqual(direct[0].proxy, { skipped: "no managed proxy URL" });
+  assert.deepEqual(direct[0].proxy, { skipped: "no proxy URL" });
 });
 
 test("proxy check transport: direct through its own undici Agent, proxied through a ProxyAgent to the managed URL", async () => {
