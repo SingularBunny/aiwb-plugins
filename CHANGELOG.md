@@ -10,6 +10,10 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ### Added
 
+- `aiwb-fork-settings` 0.8.0: on a Gateway with the fork feature `acp-model-proxy` the Proxy page's Models section also
+  lists the models of ACP agents (Junie) under `acp:<agent>`, each with its own proxy profile. A model without one
+  uses the agent's proxy under Consumers. The first rule of an agent reaches a chat whose agent process already runs
+  after a Gateway restart; later changes apply to the next turn. An older fork refuses such rules.
 - `aiwb-fork-settings` 0.7.0: the Proxy page's one button turns the proxy off and on for every consumer: the Gateway,
   Claude Code (proxy keys of its `settings.json` env get or lose a leading underscore), CLI backends, Junie, the
   judge and the installer (`WORKBENCH_PROXY_ENABLED=0` in `.env`). Nothing is deleted, on restores what off found, a

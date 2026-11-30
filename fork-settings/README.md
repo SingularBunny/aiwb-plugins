@@ -132,7 +132,9 @@ the proxy in use at the top, a list of named proxies, and per-site / per-backend
 - **Models** — a profile for each model (`OPENCLAW_MODEL_PROXY`): Provider default, the default proxy, direct or any
   profile, and the same per provider (`<provider>/*`). Models in use or with a choice are shown first, a search finds
   the rest of the Gateway's catalog. Needs the fork feature `model-proxy`; without it the section is disabled and
-  writes are refused. ACP agents (Junie) pick their model themselves: their proxy is under Consumers.
+  writes are refused. With the fork feature `acp-model-proxy` the models of ACP agents (Junie) are listed under
+  `acp:<agent>` (from the agent's newest session, so after its first chat); a model without a choice uses the agent's
+  proxy under Consumers. An agent's first rule reaches a chat whose process already runs after a Gateway restart.
 - **CLI backend proxy** — which proxy each CLI backend child gets now and `OPENCLAW_CLI_BACKEND_PROXY` as
   an editable list: the Gateway proxy env, `direct` or any listed proxy (written as its URL).
 - **Check** — `proxyCheck` for the site hosts, hosts typed on the page and common provider hosts

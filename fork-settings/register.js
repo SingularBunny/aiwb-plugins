@@ -17,8 +17,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  BACKENDS, KIND_OF, MODELS, ROUTES, baseValue, checkHosts, checkList, composeRules, createTransport, editableRules,
-  gatewaySupportsModelProxy, gatewaySupportsSiteProxies, installerProxyKeys, loadUndici, proxyOverview, proxyState, restartMode, revisionOf, routeFor, routesState,
+  BACKENDS, acpAgentsIn, KIND_OF, MODELS, ROUTES, baseValue, checkHosts, checkList, composeRules, createTransport, editableRules,
+  gatewaySupportsModelProxy, gatewaySupportsAcpModelProxy, gatewaySupportsSiteProxies, installerProxyKeys, loadUndici, proxyOverview, proxyState, restartMode, revisionOf, routeFor, routesState,
 } from "./proxy.js";
 import {
   BACKENDS_VAR, CONSUMER_KEYS, PARKED_BACKENDS_VAR, RESTART_MARK, SWITCH_KEY, editEnv, flipClaude, flipJunie, junieOf,
@@ -72,6 +72,8 @@ export function registerForkSettings(api, opts = {}) {
   /** A site may use any listed proxy only when the fork routes it through that URL (an older fork drops such rules). */
   const siteProxies = () => (typeof opts.siteProxies === "boolean" ? opts.siteProxies : gatewaySupportsSiteProxies());
   const modelProxy = () => (typeof opts.modelProxy === "boolean" ? opts.modelProxy : gatewaySupportsModelProxy());
+  const acpModelProxy = () => (typeof opts.acpModelProxy === "boolean" ? opts.acpModelProxy : gatewaySupportsAcpModelProxy());
+  const NO_ACP_MODEL_PROXY = "this Gateway's OpenClaw fork has no proxies per ACP model (fork feature acp-model-proxy); update the fork to use them";
   const NO_MODEL_PROXY = "this Gateway's OpenClaw fork has no per-model proxies (fork feature model-proxy); update the fork to use them";
   api.logger?.info?.(summaryLine(current()));
 
@@ -118,7 +120,9 @@ export function registerForkSettings(api, opts = {}) {
     const name = typeof params?.name === "string" ? params.name.trim() : "";
     const dryRun = params?.dryRun === true;
     if (name === MODELS && !modelProxy()) return invalid(NO_MODEL_PROXY);
+    if (name === MODELS && typeof params?.value === "string" && acpAgentsIn(params.value).length && !acpModelProxy()) return invalid(NO_ACP_MODEL_PROXY);
     if (params?.rules !== undefined) {
+      let acpAdded = [];
       const kind = KIND_OF[name];
       if (!kind) return invalid(`rules apply only to ${Object.keys(KIND_OF).join(" and ")}`);
       const base = baseValue(name, { env, configVars: configVars() });
@@ -143,6 +147,13 @@ export function registerForkSettings(api, opts = {}) {
       };
       const composed = composeRules(kind, params.rules, urls, { resolveProfile });
       if (composed.error) return invalid(`${name}: ${composed.error}`);
+      if (name === MODELS) {
+        // Rules already stored may stay; an older fork ignores them and the page must not add more.
+        const had = acpAgentsIn(base);
+        const added = acpAgentsIn(composed.raw).filter((agent) => !had.includes(agent));
+        if (added.length && !acpModelProxy()) return invalid(NO_ACP_MODEL_PROXY);
+        acpAdded = added;
+      }
       // While everything is switched off the CLI backend proxy is kept under its underscored name.
       if (name === BACKENDS && (now.consumers.switchedOff || (configVars()[PARKED_BACKENDS_VAR] !== undefined && configVars()[BACKENDS] === undefined))) {
         if (!dryRun) {
@@ -158,7 +169,8 @@ export function registerForkSettings(api, opts = {}) {
           ...(composed.raw ? { stored: redactProxyRules("backends", composed.raw) } : { unset: true }) }, undefined];
       }
       if (!composed.raw) return withInstallerNote(await changeSetting({ name }, deps(), { dryRun }), name, dryRun);
-      return withInstallerNote(await changeSetting({ name, value: composed.raw }, deps(), { dryRun }), name, dryRun, composed.raw);
+      const answer = withInstallerNote(await changeSetting({ name, value: composed.raw }, deps(), { dryRun }), name, dryRun, composed.raw);
+      return answer[0] && acpAdded.length ? [true, { ...answer[1], acpAgents: acpAdded }, undefined] : answer;
     }
     if (params?.value === undefined || params?.value === null) {
       return invalid("value is required; use aiwb-fork-settings.unset to return to the default");
@@ -183,7 +195,7 @@ export function registerForkSettings(api, opts = {}) {
 
   api.registerGatewayMethod(METHODS.proxy, async ({ respond }) => {
     try {
-      respond(true, { generatedAt: Date.now(), fork: Boolean(forkPackage(env)), ...proxyOverview({ config: config(), env, configVars: configVars(), siteProxies: siteProxies(), modelProxy: modelProxy(), ...files }) }, undefined);
+      respond(true, { generatedAt: Date.now(), fork: Boolean(forkPackage(env)), ...proxyOverview({ config: config(), env, configVars: configVars(), siteProxies: siteProxies(), modelProxy: modelProxy(), acpModelProxy: acpModelProxy(), ...files }) }, undefined);
     } catch (error) {
       respond(false, undefined, { code: "UNAVAILABLE", message: String(error?.message || error) });
     }

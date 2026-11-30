@@ -13,7 +13,7 @@ import {
   replaceText, setClaudeUrl,
 } from "../fork-settings/proxy-consumers.js";
 import { METHODS, registerForkSettings } from "../fork-settings/register.js";
-import { MODEL_ROWS, modelGroups, usedByText } from "../fork-settings/dist/control-ui/proxy.js";
+import { ACP_MODEL_ID, MODEL_ROWS, modelGroups, usedByText } from "../fork-settings/dist/control-ui/proxy.js";
 
 const SECRET = "s3cret-pass";
 const PROXY = `http://user:${SECRET}@127.0.0.1:3128`;
@@ -29,7 +29,7 @@ const DOTENV = `# keys\nTOKEN=abc\nWORKBENCH_PROXY_URL=${PROXY}\nWORKBENCH_CLAUD
 const resolveRefs = (v, env) => JSON.parse(JSON.stringify(v).replace(/\$\{(\w+)\}/g, (m, k) => env[k] ?? m));
 
 /** A fake Gateway api: config authored with ${…} references, current() and the draft resolved, as in OpenClaw. */
-function fakeApi({ config, env = {}, files = {}, failConfig = false, failSettings = false, modelProxy } = {}) {
+function fakeApi({ config, env = {}, files = {}, failConfig = false, failSettings = false, modelProxy, acpModelProxy } = {}) {
   const base = { proxy: { proxyUrl: PROXY, enabled: true }, env: { vars: { [BACKENDS]: `codex=${OFFICE}` } },
     plugins: { entries: { acpx: { config: { agents: { junie: JUNIE } } } } } };
   const st = { authored: structuredClone(config ?? base), failConfig, failSettings };
@@ -54,7 +54,7 @@ function fakeApi({ config, env = {}, files = {}, failConfig = false, failSetting
     registerGatewayMethod: (name, handler, o) => { methods[name] = { handler, scope: o?.scope }; },
   };
   registerForkSettings(api, {
-    env, home: HOME, clock: () => 0, modelProxy, siteProxies: true,
+    env, home: HOME, clock: () => 0, modelProxy, acpModelProxy, siteProxies: true,
     exists: (f) => f in files || f.endsWith("junie-via-pool"),
     read: (f) => { if (!(f in files)) throw new Error("ENOENT"); return files[f]; },
     write: (f, t) => { files[f] = t; }, writeEnv: (f, t) => { files[f] = t; },
@@ -379,4 +379,33 @@ test("models page: in use or overridden first, search over the catalog with a ro
   assert.equal(found.hidden, 500 - MODEL_ROWS);
   assert.deepEqual(modelsInUse({ agents: { defaults: { model: { primary: "a/b", fallbacks: ["c/d"] }, models: { "a/*": {} } }, entries: { x: { model: "e/f" } } } }).sort(), ["a/*", "a/b", "c/d", "e/f"]);
   assert.equal(usedByText(["default", "model:a/b", "junie"]), "default proxy, model a/b, Junie");
+});
+
+test("models: each model of an ACP agent has its own profile, only on a fork that routes it", async () => {
+  const rules = (target) => ({ entries: [{ key: "acp:junie/gemini-3:x", target }, { key: "acp:junie/*", target: "direct" }] });
+  const old = fakeApi({ ...live(), modelProxy: true, acpModelProxy: false });
+  const was = await old.overview();
+  assert.equal(was.models.acp, false);
+  for (const body of [{ rules: rules("direct"), revision: was.models.editor.revision }, { value: "acp:junie/a=direct" }]) {
+    assert.match((await old.call(METHODS.set, { name: MODELS, ...body })).error.message, /acp-model-proxy/);
+  }
+  const f = fakeApi({ ...live(), modelProxy: true, acpModelProxy: true });
+  const o = await f.overview();
+  assert.equal(o.models.acp, true);
+  const office = o.proxies.list.find((p) => !p.default).id;
+  const r = await f.call(METHODS.set, { name: MODELS, rules: rules(`profile:${office}`), revision: o.models.editor.revision });
+  noSecret(r);
+  assert.deepEqual(r.payload.acpAgents, ["junie"]);
+  assert.equal(f.st.authored.env.vars[MODELS], `acp:junie/gemini-3:x=${OFFICE};acp:junie/*=direct`);
+  const next = await f.overview();
+  assert.ok(next.proxies.list.find((p) => p.id === office).usedBy.includes("model:acp:junie/gemini-3:x"));
+  const again = await f.call(METHODS.set, { name: MODELS, rules: rules("proxy"), revision: next.models.editor.revision });
+  assert.ok(again.ok && !again.payload.acpAgents, "an agent that already has rules needs no restart");
+});
+
+test("models page: an ACP agent is a group of its own; ids the rule syntax cannot hold are left out", () => {
+  const { groups } = modelGroups({ catalog: [{ provider: "acp:junie", id: "gemini-3", name: "Gemini" }], inUse: ["acp:junie/*"], query: "" });
+  assert.deepEqual(groups, { "acp:junie": [] });
+  assert.equal(modelGroups({ catalog: [{ provider: "acp:junie", id: "a/b:c" }], query: "a/b" }).groups["acp:junie"][0].ref, "acp:junie/a/b:c");
+  assert.deepEqual(["gemini-3", "a/b:c", "m[fast=true]", "a;b"].map((id) => ACP_MODEL_ID.test(id)), [true, true, false, false]);
 });

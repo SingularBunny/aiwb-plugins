@@ -91,6 +91,9 @@ export function previewValue(kind, draft, nameOf = () => null) {
   return rules.join(";");
 }
 
+/** ACP model ids a rule can name (the rule syntax has no escape for its separators). */
+export const ACP_MODEL_ID = /^[^\s;=,'"`\\]+$/;
+
 /**
  * Model rows to show: { provider: [{ ref, name, inUse }] }. Without a search: models in use or with an entry;
  * with one: every match, at most MODEL_ROWS. `<provider>/*` refs only name the provider.
@@ -137,6 +140,7 @@ function mountProxyPage(container, context) {
   let catalog = null;
   let catalogError = "";
   let sessionModels = [];
+  let acpKnown = [];
   let modelQuery = "";
   const page = el("section", { class: "aiwb-proxy" });
   const overlay = el("div");
@@ -192,6 +196,16 @@ function mountProxyPage(container, context) {
       catalog = (await host.request("models.list", { view: "all" })).models || [];
     } catch (failure) {
       catalogError = `The model list is unavailable: ${failure?.message || failure}`;
+    }
+    if (data.models.acp) {
+      // ACP agents' models as their newest session advertised them (the fork's ACPX plugin); an agent without one is not listed.
+      try {
+        const agents = (await host.request("acpx.models.known", {})).agents || [];
+        catalog = catalog.concat(agents.flatMap((a) => a.models.filter((m) => ACP_MODEL_ID.test(m.id)).map((m) => ({ provider: `acp:${a.agent}`, id: m.id, name: m.name }))));
+        acpKnown = agents.map((a) => a.agent);
+      } catch (failure) {
+        catalogError = [catalogError, `ACP agents' models are unavailable: ${failure?.message || failure}`].filter(Boolean).join("; ");
+      }
     }
     try {
       const rows = (await host.request("sessions.list", { limit: 200 })).sessions || [];
@@ -388,6 +402,7 @@ function mountProxyPage(container, context) {
         preview.overriddenByEnvironment ? message("warn", "A value from the process environment or ~/.openclaw/.env wins over env.vars; this change has no effect until it is removed there.") : null,
         installerText(preview) ? hint(installerText(preview)) : null,
         preview.installerNote ? message("warn", preview.installerNote) : null,
+        preview.acpAgents?.length ? message("warn", `First rules for ${preview.acpAgents.join(", ")}: new chats use them at once; a chat whose agent process already runs uses them after a Gateway restart (Consumers → Restart the Gateway).`) : null,
         hint(kind === "routes" ? "Applies without a restart: the fork reads it on the next connection." : preview.parked ? "The proxy is off: the list is kept for turning it on; the Gateway restarts."
           : kind === "models" ? "Applies without a restart: the next request of the model gets it." : "Applies without a restart: the next CLI backend run gets it."));
       saving = false;
@@ -766,9 +781,9 @@ function mountProxyPage(container, context) {
         targetOptions("models", value).map((o) => el("option", { value: o.value, selected: o.value === value }, o.label)));
       return select;
     };
-    const { groups, hidden } = modelGroups({ catalog: catalog || [], inUse: [...m.inUse, ...sessionModels], entries: draft.entries, query: modelQuery });
+    const { groups, hidden } = modelGroups({ catalog: catalog || [], inUse: [...m.inUse, ...sessionModels, ...acpKnown.map((agent) => `acp:${agent}/*`)], entries: draft.entries, query: modelQuery });
     const rows = Object.entries(groups).sort(([a], [b]) => a.localeCompare(b)).flatMap(([provider, list]) => [
-      el("tr", { class: "aiwb-proxy__group" }, el("th", { scope: "rowgroup" }, provider, el("span", { class: "aiwb-proxy__hint" }, " every model")), el("td", {}, picker(`${provider}/*`, "by site and CLI backend rules"))),
+      el("tr", { class: "aiwb-proxy__group" }, el("th", { scope: "rowgroup" }, provider, el("span", { class: "aiwb-proxy__hint" }, " every model")), el("td", {}, picker(`${provider}/*`, provider.startsWith("acp:") ? "the agent's proxy (Consumers)" : "by site and CLI backend rules"))),
       ...list.map((r) => el("tr", {}, el("td", {}, el("code", {}, r.ref.slice(provider.length + 1)), r.name ? el("span", { class: "aiwb-proxy__hint" }, ` ${r.name}`) : null, r.inUse ? badge("in use", "muted") : null),
         el("td", {}, picker(r.ref, "Provider default"))))]);
     const search = el("input", { type: "search", class: "aiwb-proxy__input aiwb-proxy__input--wide", value: modelQuery, placeholder: "find a model", "aria-label": "Find a model", id: "aiwb-proxy-model-search",
@@ -785,7 +800,8 @@ function mountProxyPage(container, context) {
     return el("section", { class: "aiwb-proxy__section" },
       el("div", { class: "aiwb-proxy__section-head" }, el("h2", {}, "Models"), el("span", { class: "aiwb-proxy__hint" }, el("code", {}, MODELS))),
       hint("A proxy profile for each model; two models of one provider may use different ones. A model without its own choice follows its provider, then the CLI backend and site rules, then the default proxy. While the proxy is off every model connects directly and the choices stay. "
-        + "Junie and other ACP agents choose their model themselves: their proxy is under Consumers."),
+        + (m.acp ? "Models of Junie and other ACP agents are listed under acp:<agent>; a model without its own choice uses the agent's proxy under Consumers. An agent is listed after its first chat."
+          : "Junie and other ACP agents choose their model themselves: their proxy is under Consumers (a proxy per ACP model needs a newer OpenClaw fork, feature acp-model-proxy).")),
       catalogError ? message("warn", catalogError) : null,
       m.editor.error ? message("warn", `The stored value is invalid (${m.editor.error}); saving replaces it.`) : null,
       changed ? message("warn", "The stored value changed since editing began; discard to load it.") : null,

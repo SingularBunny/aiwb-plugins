@@ -114,6 +114,24 @@ export function gatewaySupportsModelProxy(features = globalThis[Symbol.for("open
   return typeof features?.has === "function" && features.has(MODEL_PROXY_FEATURE) === true;
 }
 
+/** Fork feature: acp:<agent>/<model id> rules give each model of an ACP agent (Junie) its own proxy. */
+export const ACP_MODEL_PROXY_FEATURE = "acp-model-proxy";
+export function gatewaySupportsAcpModelProxy(features = globalThis[Symbol.for("openclaw.fork.features")]) {
+  return typeof features?.has === "function" && features.has(ACP_MODEL_PROXY_FEATURE) === true;
+}
+
+/** The ACP agents a stored OPENCLAW_MODEL_PROXY value has rules for. */
+export function acpAgentsIn(raw) {
+  const agents = new Set();
+  for (const rule of parseProxyRules("models", raw ?? "").rules ?? []) {
+    for (const key of rule.keys) {
+      const agent = /^acp:([^/]+)\//i.exec(key)?.[1];
+      if (agent) agents.add(agent.toLowerCase());
+    }
+  }
+  return [...agents].sort();
+}
+
 /**
  * How the fork reads OPENCLAW_PROXY_ROUTES against the managed proxy URL:
  * unset (upstream: everything through the proxy), invalid (reason; upstream too) or active.
@@ -442,6 +460,7 @@ export function proxyOverview(deps) {
     },
     models: {
       supported: deps.modelProxy === true,
+      acp: deps.acpModelProxy === true,
       inUse: modelsInUse(state.config),
       editor: editorView(MODELS, view, state.refOf("models")),
     },

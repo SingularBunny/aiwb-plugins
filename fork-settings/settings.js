@@ -154,8 +154,11 @@ const formatGrants = (grants) => Object.entries(grants).map(([id, methods]) => `
 
 const HOST_SUFFIX = /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$/;
 const BACKEND_ID = /^[a-z0-9][a-z0-9._-]*$/;
-/** A model ref: <provider>/<model id> or <provider>/*; no separators of the rule syntax, spaces or quotes. */
-export const MODEL_REF = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[^\s;=,'"`\\]+$/;
+/**
+ * A model ref: <provider>/<model id> or <provider>/*; an ACP agent's model is acp:<agent>/<model id>.
+ * No separators of the rule syntax, spaces or quotes.
+ */
+export const MODEL_REF = /^(?:acp:)?[A-Za-z0-9][A-Za-z0-9._-]*\/[^\s;=,'"`\\]+$/;
 const REDACTED_URL = "<proxy URL>";
 
 function parseTarget(raw) {
