@@ -15,9 +15,10 @@ The plugin also adds two Control UI pages: **Proxy** (see [Proxy page](#proxy-pa
 | `aiwb-fork-settings.effective` | `operator.read` | — | every setting: `kind`, `value`, `default`, `unit`/`min`/`max` for integers, `source` (`env.vars`, `environment`, `default`), `raw`, `invalid`, `outOfRange`, `configured` |
 | `aiwb-fork-settings.set` | `operator.admin` | `{name, value}` or `{name, rules, revision}`; `dryRun` | checks the value and writes `env.vars.<name>` |
 | `aiwb-fork-settings.unset` | `operator.admin` | `{name}`; `dryRun` | removes `env.vars.<name>`; the default applies again |
-| `aiwb-fork-settings.proxy` | `operator.read` | — | Proxy page data: managed proxy, routes and CLI backend proxy as editable lists, Claude Code and installer proxy keys (booleans) |
+| `aiwb-fork-settings.proxy` | `operator.read` | — | Proxy page data: managed proxy, routes and CLI backend and model proxy as editable lists, the state of every consumer, installer proxy keys (booleans) |
 | `aiwb-fork-settings.proxyCheck` | `operator.admin` | `{hosts?, via?}` | HTTPS HEAD to each host directly and through a listed proxy (`via`: its id; default: the default proxy) |
-| `aiwb-fork-settings.proxyUse` | `operator.admin` | `{revision, enabled?, defaultId?}`; `dryRun` | turns the managed proxy on/off (`proxy.enabled`) and makes a listed proxy the default (`proxy.proxyUrl`); the Gateway restarts to apply it |
+| `aiwb-fork-settings.proxyUse` | `operator.admin` | `{revision, enabled?, defaultId?, restart?}`; `dryRun` | turns every proxy consumer on/off, makes a listed proxy the default (`proxy.proxyUrl`), or only restarts the Gateway; `consumers` lists each result, `complete` is false when one failed |
+| `aiwb-fork-settings.proxyConsumer` | `operator.admin` | `{revision, id: claude-code\|junie\|judge, target: default\|direct\|pool\|profile:<id>}`; `dryRun` | the proxy of one consumer, written to its own key; the Gateway restarts to apply it |
 | `aiwb-fork-settings.proxyProfile` | `operator.admin` | `{revision, action: add\|update\|remove, id?, name?, url?}`; `dryRun` | the named proxy list: add, rename, change address (rules that use the proxy follow), remove (refused while in use) |
 | `aiwb-fork-settings.chatFiles` | `operator.read` | — | Chat files page data: folders per scope with their check on disk, agents, what is in effect, installer key (boolean) |
 | `aiwb-fork-settings.checkFolder` | `operator.admin` | `{path}` | checks one folder on the Gateway's disk: `ok`, `missing`, `not-dir`, `relative`, `root`, `home`, `separator` |
@@ -62,6 +63,7 @@ is `operator.admin` and beyond what a grant can reach.
 | `OPENCLAW_RESTART_AGENT_RUN_WAIT_MS` | wait, ms | upstream | 300001..604800000 or `unlimited` |
 | `OPENCLAW_PROXY_ROUTES` | routes | upstream (all through the proxy) | `<host>,<host>=<proxy\|direct\|URL>;*=<proxy\|direct\|URL>` |
 | `OPENCLAW_CLI_BACKEND_PROXY` | backends | route of the backend's API host | `<backend id>=<proxy\|direct\|URL>;…` |
+| `OPENCLAW_MODEL_PROXY` | models | CLI backend and site rules | `<provider>/<model>=<proxy\|direct\|URL>;<provider>/*=…` (fork feature `model-proxy`) |
 | `OPENCLAW_ASSISTANT_MEDIA_ROOTS` | folders | none (upstream) | `*=<folder>:<folder>;<agent id>=<folder>` or `{"*": [...], "<agent id>": [...]}`; not `/` or the home folder |
 
 `OPENCLAW_RESTART_AGENT_RUN_WAIT_MS` decides how long a Gateway restart required by a config change
@@ -95,13 +97,27 @@ it on). Viewing needs `operator.read`; saving and the check need `operator.admin
 The page follows the shape of browser proxy switchers (SwitchyOmega, FoxyProxy): an on/off switch and
 the proxy in use at the top, a list of named proxies, and per-site / per-backend rules that pick one.
 
-- **Proxy (switch)** — ON/OFF with **Turn on** / **Turn off** (`proxyUse`, `proxy.enabled`), the default
-  proxy (`proxy.proxyUrl`) with **Use this proxy**, and a notice while a change waits for the restart.
-  Turning off lists what keeps a proxy anyway: CLI backends with their own proxy and Claude Code's
-  `settings.json`. **Details** shows the address (`scheme://host:port`), `proxy.enabled`, whether the
-  proxy is active in this Gateway process (`OPENCLAW_PROXY_ACTIVE`), the state of the site rules and
-  the loopback mode.
-- **Proxies** — every proxy by name with its `scheme://host:port`, a *password* mark when the address
+- **Proxy (switch)** — ON / OFF / PARTLY ON with **Turn on** / **Turn off** (`proxyUse`) for every consumer, the
+  default proxy (`proxy.proxyUrl`) with **Use this proxy**, and a notice while a change waits for the restart.
+  **Details** shows the address (`scheme://host:port`), `proxy.enabled`, whether the proxy is active in this
+  Gateway process (`OPENCLAW_PROXY_ACTIVE`), the state of the site rules and the loopback mode.
+- **Consumers** — each with its state now (a failed or still running one is never shown as off) and a proxy
+  picker for Claude Code, Junie and the judge. What off does (on reverses it exactly; nothing is deleted):
+
+  | Consumer | Off | Read |
+  |---|---|---|
+  | Gateway | `proxy.enabled: false` | at the Gateway start (it restarts by itself) |
+  | Claude Code, Claude chats | `HTTPS_PROXY`, `HTTP_PROXY`, `NO_PROXY`, `ALL_PROXY` (and lower case) in the `env` block of `settings.json` get a leading underscore; a file edited that way by hand counts as off | when a claude process starts |
+  | CLI backends | `env.vars.OPENCLAW_CLI_BACKEND_PROXY` (or its `.env` line) is kept as `_OPENCLAW_CLI_BACKEND_PROXY` | on the next run; the switch restarts the Gateway |
+  | Junie | the proxy variables of its command get a leading underscore; the pool wrapper gets `--no-proxy` | command: next session; `WORKBENCH_JUNIE_PROXY`: Gateway start |
+  | Judge | `WORKBENCH_PROXY_ENABLED=0` | on each run |
+  | Installer | `WORKBENCH_PROXY_ENABLED=0` | on each run |
+
+  `settings.json` is edited as text (only those keys; formatting, mode and a symlink stay), refused on invalid JSON
+  or a change since it was read, and written before the config write that restarts the Gateway. A change that no
+  `proxy.*` key carries restarts the Gateway through `env.vars.AIWB_PROXY_CHANGED_AT`. A consumer on the default
+  proxy follows a new default; one with an explicitly picked profile stays with it.
+- **Proxy profiles** — every proxy by name with its `scheme://host:port`, a *password* mark when the address
   has credentials, and what uses it. **Add proxy** (name and address), **Edit** (rename; a new address
   is typed, never shown), **Make default**, **Remove** (only when nothing uses it). The list lives in
   `<state>/workbench/fork-settings-proxies.json` (mode 600). A proxy URL in use but not in the file
@@ -113,22 +129,24 @@ the proxy in use at the top, a list of named proxies, and per-site / per-backend
   would reject the whole rule set): make that proxy the default instead. **Save…** shows the resulting
   value and writes it through `set` after confirmation. A CLI backend without its own entry follows the
   rule of its API host, a site proxy included.
+- **Models** — a profile for each model (`OPENCLAW_MODEL_PROXY`): Provider default, the default proxy, direct or any
+  profile, and the same per provider (`<provider>/*`). Models in use or with a choice are shown first, a search finds
+  the rest of the Gateway's catalog. Needs the fork feature `model-proxy`; without it the section is disabled and
+  writes are refused. ACP agents (Junie) pick their model themselves: their proxy is under Consumers.
 - **CLI backend proxy** — which proxy each CLI backend child gets now and `OPENCLAW_CLI_BACKEND_PROXY` as
   an editable list: the Gateway proxy env, `direct` or any listed proxy (written as its URL).
 - **Check** — `proxyCheck` for the site hosts, hosts typed on the page and common provider hosts
   (`openrouter.ai`, `api.anthropic.com`, `api.openai.com`, `clawhub.ai`, `api.telegram.org`,
   `api.github.com`, `registry.npmjs.org`, `generativelanguage.googleapis.com`), directly and through the
   proxy picked next to **Check** (the default one unless another is picked; also while the proxy is off).
-- **Claude Code** — whether `HTTPS_PROXY`, `HTTP_PROXY` and `NO_PROXY` are set in the `env` block of
-  `~/.claude/settings.json` (`$CLAUDE_CONFIG_DIR/settings.json` when set) and which listed proxy
-  `HTTPS_PROXY` is. Not edited here (the installer key `WORKBENCH_CLAUDE_CODE_PROXY` writes it).
 
 ### When a change applies
 
 - On/off and the default proxy or its address (`proxy.*`): a Gateway restart. With the default
   `gateway.reload.mode` (hybrid) the Gateway restarts by itself after the write, waiting for running agent
   turns as for any restart-requiring config change; with reload `off`, restart it yourself.
-- Site rules and the CLI backend proxy (`env.vars`): without a restart, on the next connection or the
+- A consumer picked on the page: a Gateway restart. Claude Code in a terminal: its next start.
+- Site rules, model proxies and the CLI backend proxy (`env.vars`): without a restart, on the next connection or the
   next CLI backend run (fork hot env reload).
 - The proxy list itself changes no config.
 
@@ -141,8 +159,10 @@ or the site rules also writes `WORKBENCH_PROXY_URL` and `WORKBENCH_PROXY_ROUTES`
 `proxy`, unset rules as `*=proxy`): only those lines change, other lines and the file mode stay, the file is
 replaced by an atomic rename. `WORKBENCH_PROXY_ROUTES` wins over `WORKBENCH_PROXY_HOSTS` in the installer;
 a profile `ENV` that sets `WORKBENCH_PROXY_ROUTES` still wins over `.env`. The answers name the keys
-written (`installerEnv`), never values. `proxy.enabled`, the proxy list and `OPENCLAW_CLI_BACKEND_PROXY`
-are not installer keys and stay as they are.
+written (`installerEnv`), never values. `WORKBENCH_PROXY_ENABLED=0` (the switch)
+keeps every consumer off on a reinstall; `WORKBENCH_CLAUDE_CODE_PROXY`, `WORKBENCH_JUNIE_PROXY` and
+`WORKBENCH_JUDGE_PROXY` hold each consumer's choice (a URL or `direct`). `proxy.enabled`, the profiles,
+`OPENCLAW_MODEL_PROXY` and `OPENCLAW_CLI_BACKEND_PROXY` are not installer keys and stay as they are.
 
 ### Editing without proxy URLs
 

@@ -10,6 +10,13 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ### Added
 
+- `aiwb-fork-settings` 0.7.0: the Proxy page's one button turns the proxy off and on for every consumer: the Gateway,
+  Claude Code (proxy keys of its `settings.json` env get or lose a leading underscore), CLI backends, Junie, the
+  judge and the installer (`WORKBENCH_PROXY_ENABLED=0` in `.env`). Nothing is deleted, on restores what off found, a
+  consumer that fails is shown and reported. A Consumers table picks a proxy for each. Proxies are called profiles,
+  and on a Gateway with the fork feature `model-proxy` each model picks its own profile (`OPENCLAW_MODEL_PROXY`).
+- `aiwb-judge` 0.3.1: `WORKBENCH_PROXY_ENABLED=0` turns the judge's proxy off; `WORKBENCH_JUDGE_PROXY=direct` is none.
+- `aiwb-proxy-pool` 0.2.2: `junie-via-pool --no-proxy` runs Junie without the pool.
 - `aiwb-fork-settings` 0.6.0: on a Gateway whose OpenClaw fork routes a site through its own proxy URL (the fork
   feature `proxy-route-urls`), a site on the Proxy page can use any listed proxy, not only the default one; the
   rule stores that proxy's URL, and the `.env` sync writes it to `WORKBENCH_PROXY_ROUTES` as is (the installer passes

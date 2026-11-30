@@ -4,11 +4,15 @@
 # the real Junie: a leading `--junie <path>` (acpx passes no environment), else JUNIE_BIN, else
 # ~/.local/bin/junie. With the plugin's `requireAuth`, the password is read from
 # AIWB_PROXY_POOL_SECRET_FILE, else ${OPENCLAW_STATE_DIR:-~/.openclaw}/workbench/proxy-pool.secret.
-# The other arguments are passed on unchanged.
+# The other arguments are passed on unchanged. A leading --no-proxy (the Proxy page turned the proxies off)
+# runs Junie directly.
 set -euo pipefail
 port="${AIWB_PROXY_POOL_PORT:-18795}"
 junie="${JUNIE_BIN:-$HOME/.local/bin/junie}"
+use_pool=1
+if [ "${1:-}" = "--no-proxy" ]; then use_pool=0; shift; fi
 if [ "${1:-}" = "--junie" ] && [ $# -ge 2 ]; then junie="$2"; shift 2; fi
+if [ "$use_pool" = 0 ]; then exec "$junie" "$@"; fi
 secret_file="${AIWB_PROXY_POOL_SECRET_FILE:-${OPENCLAW_STATE_DIR:-$HOME/.openclaw}/workbench/proxy-pool.secret}"
 auth=""
 if [ -r "$secret_file" ]; then

@@ -50,6 +50,7 @@ function fakeApi({ config = {}, env = {}, files = {}, makeTransport, siteProxies
     exists: (f) => f in files,
     read: (f) => { if (!(f in files)) throw new Error("ENOENT"); return files[f]; },
     write: (f, text, mode) => { files[f] = text; fileWrites.push({ file: f, mode }); },
+    writeSettings: (f, text) => { files[f] = text; },
     writeEnv: (f, text) => { files[f] = text; fileWrites.push({ file: f, env: true }); },
     makeTransport,
     ...(siteProxies === undefined ? {} : { siteProxies }),
@@ -150,8 +151,8 @@ test("proxy switch: one call turns the proxy off and on; admin only, revision gu
   assert.equal(fake.state.config.proxy.enabled, false);
   assert.equal(fake.state.config.proxy.proxyUrl, PROXY);
   assert.deepEqual(fake.writes[0].afterWrite, { mode: "auto" });
-  // On/off is not an installer key: .env stays as it was; the list stores the proxies in use.
-  assert.equal(fake.files[ENV_FILE], `WORKBENCH_PROXY_URL=${PROXY}\n`);
+  // The switch is recorded in .env for the installer; the list stores the proxies in use.
+  assert.equal(fake.files[ENV_FILE], `WORKBENCH_PROXY_URL=${PROXY}\nWORKBENCH_PROXY_ENABLED=0\n`);
   assert.deepEqual(JSON.parse(fake.files[LIST_FILE]).proxies.map((p) => [p.name, p.url]), [["Default", PROXY], ["Proxy 1", OFFICE]]);
   assert.equal(fake.fileWrites.find((w) => w.file === LIST_FILE).mode, 0o600);
 
@@ -236,7 +237,7 @@ test("named proxies: add, make default (proxy.proxyUrl, routes and .env follow),
   const routeDefault = await fake.call(METHODS.set, { name: ROUTES, revision: o.routes.editor.revision, rules: { entries: [{ key: "b.example", target: `profile:${office.id}` }], fallback: "direct" }, dryRun: true });
   assert.equal(routeDefault.payload.stored, "b.example=proxy;*=direct");
   assert.equal(previewValue("backends", { entries: [{ key: "claude-cli", target: `profile:${old.id}` }] }, () => "Default"), "claude-cli=<Default>");
-  assert.equal(usedByText(["default", "backend:codex", "route:a.com", "claude-code"]), "default proxy, backend codex, site a.com, Claude Code settings.json");
+  assert.equal(usedByText(["default", "backend:codex", "route:a.com", "claude-code"]), "default proxy, backend codex, site a.com, Claude Code");
 
   // Removing a proxy in use is refused (default, or a backend's).
   const rmDefault = await fake.call(METHODS.proxyProfile, { revision: o.proxies.revision, action: "remove", id: office.id });

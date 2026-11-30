@@ -17,6 +17,8 @@
 //   backends — `<CLI backend id>=<proxy|direct|URL>;…`: proxy env of CLI agent backend children.
 //            routes and backends may hold proxy URLs with credentials: every value shown or logged
 //            has URL targets replaced by `<proxy URL>`.
+//   models — `<provider>/<model id>=<proxy|direct|URL>;<provider>/*=…`: the proxy of each model's requests
+//            (exact refs, any case; ids may contain `/` and `:`; `<provider>/*` is the provider's default).
 //   folders — `*=<folders>;<agent id>=<folders>`: folders for every agent (`*`) and per agent; a
 //            rule without `=` is a `*` rule. Folders are absolute or `~` paths separated by `:`
 //            (PATH style). The fork drops relative, missing and non-directory entries and unknown
@@ -56,6 +58,9 @@ export const FORK_SETTINGS = [
   { name: "OPENCLAW_CLI_BACKEND_PROXY", kind: "backends", default: "",
     about: "proxy env of CLI agent backend children (unset: the route of the backend's API host)",
     where: "src/infra/net/proxy/proxy-routes.ts" },
+  { name: "OPENCLAW_MODEL_PROXY", kind: "models", default: "",
+    about: "proxy of each model's requests (unset: the CLI backend or site rule, else the default proxy)",
+    where: "src/infra/net/proxy (fork feature model-proxy)" },
   { name: "OPENCLAW_ASSISTANT_MEDIA_ROOTS", kind: "folders", default: "",
     about: "extra folders (for all agents and per agent) whose files the chat previews and downloads, any type, in Full Access sessions (unset: only the session's folders; images anywhere)",
     where: "src/gateway/assistant-media-extra-roots.ts" },
@@ -149,6 +154,8 @@ const formatGrants = (grants) => Object.entries(grants).map(([id, methods]) => `
 
 const HOST_SUFFIX = /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$/;
 const BACKEND_ID = /^[a-z0-9][a-z0-9._-]*$/;
+/** A model ref: <provider>/<model id> or <provider>/*; no separators of the rule syntax, spaces or quotes. */
+export const MODEL_REF = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[^\s;=,'"`\\]+$/;
 const REDACTED_URL = "<proxy URL>";
 
 function parseTarget(raw) {
@@ -171,6 +178,14 @@ export function parseProxyRules(kind, raw) {
   const entries = (raw ?? "").split(";").map((e) => e.trim()).filter(Boolean);
   for (const [i, entry] of entries.entries()) {
     const sep = entry.indexOf("=");
+    if (kind === "models") {
+      const to = sep > 0 ? parseTarget(entry.slice(sep + 1)) : undefined;
+      const ref = entry.slice(0, Math.max(sep, 0)).trim();
+      if (!to) return { error: `rule ${i + 1} is not <provider>/<model>=<proxy|direct|http(s) proxy URL>` };
+      if (!MODEL_REF.test(ref)) return { error: `rule ${i + 1} has an invalid model` };
+      rules.push({ keys: [ref], target: to });
+      continue;
+    }
     const target = sep > 0 ? parseTarget(entry.slice(sep + 1)) : undefined;
     if (!target) return { error: `rule ${i + 1} is not <${kind === "routes" ? "hosts" : "backend id"}>=<proxy|direct|http(s) proxy URL>` };
     const keys = [];
@@ -203,7 +218,7 @@ export function redactProxyRules(kind, raw) {
   return parsed.error ? (String(raw).trim() ? "<invalid>" : "") : formatRules(parsed.rules, true);
 }
 
-const isSecretKind = (kind) => kind === "routes" || kind === "backends";
+const isSecretKind = (kind) => kind === "routes" || kind === "backends" || kind === "models";
 
 /**
  * How the fork reads a value. invalid: the fork ignores the text (falls back to the default);
@@ -303,7 +318,7 @@ export function validateSettingValue(name, value) {
   if (isSecretKind(setting.kind)) {
     const shape = setting.kind === "routes"
       ? "\"<host>,<host>=<proxy|direct|URL>;*=<proxy|direct|URL>\""
-      : "\"<backend id>=<proxy|direct|URL>;…\"";
+      : setting.kind === "models" ? "\"<provider>/<model>=<proxy|direct|URL>;<provider>/*=…\"" : "\"<backend id>=<proxy|direct|URL>;…\"";
     if (typeof value !== "string" || !value.trim()) return { ok: false, error: `${name} takes ${shape}` };
     const parsed = parseProxyRules(setting.kind, value);
     if (parsed.error) return { ok: false, error: `${name}: ${parsed.error}; takes ${shape}` };

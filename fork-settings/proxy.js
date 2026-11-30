@@ -16,11 +16,13 @@ import path from "node:path";
 import {
   addressOf, findByUrl, hasCredentials, loadProfiles, proxyRegistry, ruleUses, sameUrl as sameProxyUrl,
 } from "./proxy-profiles.js";
-import { parseProxyRules, redactProxyRules } from "./settings.js";
+import { PARKED_BACKENDS_VAR, consumersState } from "./proxy-consumers.js";
+import { MODEL_REF, parseProxyRules, redactProxyRules } from "./settings.js";
 
 export const ROUTES = "OPENCLAW_PROXY_ROUTES";
 export const BACKENDS = "OPENCLAW_CLI_BACKEND_PROXY";
-export const KIND_OF = { [ROUTES]: "routes", [BACKENDS]: "backends" };
+export const MODELS = "OPENCLAW_MODEL_PROXY";
+export const KIND_OF = { [ROUTES]: "routes", [BACKENDS]: "backends", [MODELS]: "models" };
 
 /** API hosts of the fork's built-in CLI backends (src/infra/net/proxy/proxy-routes.ts). */
 export const CLI_BACKEND_API_HOSTS = {
@@ -39,10 +41,9 @@ export const CHECK_TIMEOUT_MS = 8000;
 export const CHECK_CONCURRENCY = 6;
 export const CHECK_MAX_HOSTS = 40;
 
-/** Claude Code's proxy keys in the env block of its settings.json (installer key WORKBENCH_CLAUDE_CODE_PROXY). */
-export const CLAUDE_PROXY_KEYS = ["HTTPS_PROXY", "HTTP_PROXY", "NO_PROXY"];
 /** Installer keys of <state>/.env that rewrite the proxy settings on each install. */
-export const INSTALLER_PROXY_KEYS = ["WORKBENCH_PROXY_URL", "WORKBENCH_PROXY_HOSTS", "WORKBENCH_PROXY_ROUTES", "WORKBENCH_CLAUDE_CODE_PROXY"];
+export const INSTALLER_PROXY_KEYS = ["WORKBENCH_PROXY_URL", "WORKBENCH_PROXY_HOSTS", "WORKBENCH_PROXY_ROUTES", "WORKBENCH_CLAUDE_CODE_PROXY",
+  "WORKBENCH_JUNIE_PROXY", "WORKBENCH_JUDGE_PROXY"];
 
 const HOST_SUFFIX = /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$/;
 const BACKEND_ID = /^[a-z0-9][a-z0-9._-]*$/;
@@ -105,6 +106,12 @@ export const SITE_PROXIES_FEATURE = "proxy-route-urls";
  */
 export function gatewaySupportsSiteProxies(features = globalThis[Symbol.for("openclaw.fork.features")]) {
   return typeof features?.has === "function" && features.has(SITE_PROXIES_FEATURE) === true;
+}
+
+/** Fork feature: OPENCLAW_MODEL_PROXY gives each model its own proxy (another fork or an older one ignores it). */
+export const MODEL_PROXY_FEATURE = "model-proxy";
+export function gatewaySupportsModelProxy(features = globalThis[Symbol.for("openclaw.fork.features")]) {
+  return typeof features?.has === "function" && features.has(MODEL_PROXY_FEATURE) === true;
 }
 
 /**
@@ -174,7 +181,7 @@ export function editableRules(kind, raw, { refOf } = {}) {
   for (const rule of parsed.rules) {
     for (const key of rule.keys) {
       if (key === "*") fallback ??= ref(rule.target);
-      else if (!entries.some((e) => e.key === key)) entries.push({ key, target: ref(rule.target) });
+      else if (!entries.some((e) => e.key.toLowerCase() === key.toLowerCase())) entries.push({ key, target: ref(rule.target) });
     }
   }
   return { entries, fallback, urls };
@@ -205,12 +212,12 @@ export function composeRules(kind, edit, urls = [], { resolveProfile } = {}) {
   const groups = new Map();
   const seen = new Set();
   for (const [i, entry] of list.entries()) {
-    const key = kind === "routes" ? normalizeHost(entry?.key) : String(entry?.key ?? "").trim().toLowerCase();
-    if (!key || (kind === "backends" && !BACKEND_ID.test(key))) {
-      return { error: `entry ${i + 1}: ${kind === "routes" ? "not a host name (e.g. anthropic.com)" : "not a backend id (e.g. claude-cli)"}` };
+    const key = kind === "routes" ? normalizeHost(entry?.key) : kind === "models" ? String(entry?.key ?? "").trim() : String(entry?.key ?? "").trim().toLowerCase();
+    if (!key || (kind === "backends" && !BACKEND_ID.test(key)) || (kind === "models" && !MODEL_REF.test(key))) {
+      return { error: `entry ${i + 1}: ${kind === "routes" ? "not a host name (e.g. anthropic.com)" : kind === "models" ? "not a model (<provider>/<model id> or <provider>/*)" : "not a backend id (e.g. claude-cli)"}` };
     }
-    if (seen.has(key)) return { error: `${key} is listed twice` };
-    seen.add(key);
+    if (seen.has(key.toLowerCase())) return { error: `${key} is listed twice` };
+    seen.add(key.toLowerCase());
     const t = target(entry?.target, key);
     if (t.error) return { error: t.error };
     if (!groups.has(t.value)) groups.set(t.value, []);
@@ -224,7 +231,7 @@ export function composeRules(kind, edit, urls = [], { resolveProfile } = {}) {
     if (t.error) return { error: t.error };
     rules.push(`*=${t.value}`);
   } else if (kind !== "routes" && edit.fallback) {
-    return { error: "backends have no * rule" };
+    return { error: `${kind} have no * rule` };
   }
   return { raw: rules.join(";") };
 }
@@ -235,7 +242,8 @@ export const revisionOf = (raw) => createHmac("sha256", revisionKey).update(Stri
 
 /** The value the page edits: env.vars first (what `set` writes), else the process environment. */
 export function baseValue(name, { env = process.env, configVars = {} } = {}) {
-  const configured = configVars[name];
+  // Switched off, the CLI backend proxy is kept under its underscored name.
+  const configured = configVars[name] ?? (name === BACKENDS ? configVars[PARKED_BACKENDS_VAR] : undefined);
   return configured !== undefined && configured !== null ? String(configured) : env[name] ?? "";
 }
 
@@ -253,30 +261,27 @@ function editorView(name, deps, refOf) {
     ...(kind === "routes" ? { fallback } : {}),
     ...(error ? { error } : {}),
     revision: revisionOf(base),
+    ...(name === BACKENDS && configured === undefined && deps.configVars[PARKED_BACKENDS_VAR] !== undefined ? { parked: true } : {}),
     source: configured !== undefined && configured !== null ? "env.vars" : processValue?.trim() ? "environment" : "default",
     ...(overridden ? { overriddenByEnvironment: true } : {}),
   };
 }
 
-/**
- * Booleans per key: is it set (non-empty) in the env block of Claude Code's settings.json. Never values;
- * matchUrl(url) → a listed proxy id for HTTPS_PROXY (or HTTP_PROXY), returned as profileId.
- */
-export function claudeCodeProxy({ env = process.env, home = os.homedir(), read = readFileSync, exists = existsSync, matchUrl } = {}) {
-  const dir = env.CLAUDE_CONFIG_DIR?.trim();
-  const file = dir ? path.join(dir, "settings.json") : path.join(home, ".claude", "settings.json");
-  const label = dir ? "$CLAUDE_CONFIG_DIR/settings.json" : "~/.claude/settings.json";
-  const keys = Object.fromEntries(CLAUDE_PROXY_KEYS.map((k) => [k, false]));
-  if (!exists(file)) return { file: label, found: false, keys };
-  try {
-    const block = JSON.parse(read(file, "utf8"))?.env;
-    for (const k of CLAUDE_PROXY_KEYS) keys[k] = typeof block?.[k] === "string" && block[k].trim() !== "";
-    const used = [block?.HTTPS_PROXY, block?.HTTP_PROXY].find((v) => typeof v === "string" && v.trim());
-    const profileId = used && matchUrl ? matchUrl(used.trim()) : undefined;
-    return { file: label, found: true, keys, ...(profileId ? { profileId } : {}) };
-  } catch {
-    return { file: label, found: true, keys, error: "not readable JSON" };
+/** Model refs named in the agents config (default, fallbacks, aliases and per-agent models). */
+export function modelsInUse(config = {}) {
+  const refs = new Set();
+  const add = (v) => {
+    if (typeof v === "string" && MODEL_REF.test(v.trim())) refs.add(v.trim());
+    else if (Array.isArray(v)) v.forEach(add);
+    else if (v && typeof v === "object") { add(v.primary); add(v.fallbacks); }
+  };
+  const agents = config?.agents ?? {};
+  const list = [agents.defaults, ...(Array.isArray(agents.list) ? agents.list : Object.values(agents.entries ?? {}))];
+  for (const a of list) {
+    for (const k of ["model", "utilityModel", "imageModel", "pdfModel", "subagents"]) add(k === "subagents" ? a?.subagents?.model : a?.[k]);
   }
+  Object.keys(agents.defaults?.models ?? {}).forEach(add);
+  return [...refs];
 }
 
 /** Booleans per installer key in <state>/.env (set and non-empty). Never values. */
@@ -314,30 +319,55 @@ export function proxyState(deps = {}) {
   const managed = managedProxy(config, env);
   const routesBase = baseValue(ROUTES, { env, configVars });
   const backendsBase = baseValue(BACKENDS, { env, configVars });
+  const modelsBase = baseValue(MODELS, { env, configVars });
+  const consumers = consumersState({ ...deps, env, configVars, config }, managed);
   const loaded = loadProfiles(deps);
   const uses = [
     ...(managed.url ? [{ url: managed.url, kind: "managed" }] : []),
     ...ruleUses("backends", backendsBase), ...ruleUses("backends", env[BACKENDS]),
     ...ruleUses("routes", routesBase), ...ruleUses("routes", env[ROUTES]),
+    ...ruleUses("models", modelsBase), ...ruleUses("models", env[MODELS]),
+    ...consumers.list.filter((c) => c.id !== "gateway" && c.url).map((c) => ({ url: c.url, kind: "consumer", key: c.id })),
   ];
   const registry = proxyRegistry({ stored: loaded.proxies, uses, managedSource: managed.info.source });
   const defaultProfile = managed.url ? findByUrl(registry, managed.url) ?? null : null;
   const revision = revisionOf(JSON.stringify([loaded.text, config?.proxy?.proxyUrl ?? null, config?.proxy?.enabled ?? null,
-    env.OPENCLAW_PROXY_URL ?? null, routesBase, backendsBase]));
+    env.OPENCLAW_PROXY_URL ?? null, routesBase, backendsBase, modelsBase, consumers.fingerprint]));
   /** Rule target of a URL: routes name the default proxy `proxy`, anything else is profile:<id>. */
   const refOf = (kind) => (url) => {
     if (kind === "routes" && managed.url && sameProxyUrl(url, managed.url)) return "proxy";
     const p = findByUrl(registry, url);
     return p ? `profile:${p.id}` : undefined;
   };
-  return { env, configVars, config, managed, routesBase, backendsBase, loaded, registry, defaultProfile, revision, refOf };
+  return { env, configVars, config, managed, routesBase, backendsBase, modelsBase, consumers, loaded, registry, defaultProfile, revision, refOf };
 }
 
 /** Restart semantics of a proxy.* change: automatic (gateway.reload hybrid, the default) or manual (off). */
 export const restartMode = (config) => (config?.gateway?.reload?.mode === "off" ? "manual" : "automatic");
 
+const CONSUMER_PICKS = { "claude-code": true, junie: true, judge: true };
+
+/** The consumers as the page sees them: state, choice (default, direct, pool or profile:<id>), never a URL. */
+function consumersView(state) {
+  const { consumers, registry, defaultProfile } = state;
+  return {
+    overall: consumers.overall,
+    switchedOff: consumers.switchedOff,
+    // Switched off by hand or by an older page: a reinstall would set the proxies again.
+    notKept: consumers.overall === "off" && !consumers.switchedOff && consumers.list.some((c) => c.id === "installer"),
+    list: consumers.list.map((c) => {
+      const p = c.url ? findByUrl(registry, c.url) : null;
+      const choice = !(c.id in CONSUMER_PICKS) ? undefined : c.direct ? "direct"
+        : c.id === "junie" && c.form === "pool" ? "pool"
+        : p ? (p === defaultProfile && !consumers.pins.includes(c.id) ? "default" : `profile:${p.id}`) : c.state === "none" ? "direct" : null;
+      return { id: c.id, state: c.state, ...(choice === undefined ? {} : { choice, pickable: true }), ...(p ? { profileId: p.id } : {}),
+        ...(c.pending ? { pending: true } : {}), ...(c.error ? { error: c.error } : {}), ...(c.label ? { file: c.label } : {}) };
+    }),
+  };
+}
+
 /** The listed proxies as the page sees them: no URL, scheme://host:port and what uses each. */
-function proxiesView(state, claude, backendsEffective) {
+function proxiesView(state, backendsEffective) {
   const { registry, defaultProfile, managed, env } = state;
   const routeUses = ruleUses("routes", env[ROUTES]);
   const list = registry.map((p) => {
@@ -345,7 +375,8 @@ function proxiesView(state, claude, backendsEffective) {
     if (p === defaultProfile) usedBy.push("default");
     for (const b of backendsEffective) if (b.profileId === p.id) usedBy.push(`backend:${b.id}`);
     for (const r of routeUses) if (sameProxyUrl(r.url, p.url) && p !== defaultProfile) usedBy.push(`route:${r.key}`);
-    if (claude.profileId === p.id) usedBy.push("claude-code");
+    for (const m of ruleUses("models", state.modelsBase)) if (sameProxyUrl(m.url, p.url)) usedBy.push(`model:${m.key}`);
+    for (const c of state.consumers.list) if (c.id in CONSUMER_PICKS && !c.direct && sameProxyUrl(c.url, p.url)) usedBy.push(c.id);
     return { id: p.id, name: p.name, address: addressOf(p.url), credentials: hasCredentials(p.url), stored: p.stored,
       default: p === defaultProfile, usedBy };
   });
@@ -393,11 +424,10 @@ export function proxyOverview(deps) {
     return { id, host, effective: decision === "direct" ? "direct" : "inherit", by: routeActive ? "route" : "default" };
   });
   const view = { env, configVars };
-  const matchUrl = (url) => findByUrl(state.registry, url)?.id;
-  const claudeCode = claudeCodeProxy({ ...deps, matchUrl });
   return {
     proxy: managed.info,
-    proxies: proxiesView(state, claudeCode, backendDefaults),
+    proxies: proxiesView(state, backendDefaults),
+    consumers: consumersView(state),
     routes: {
       state: routes.state, ...(routes.reason ? { reason: routes.reason } : {}),
       siteProxies,
@@ -410,7 +440,11 @@ export function proxyOverview(deps) {
       effective: backendDefaults,
       editor: editorView(BACKENDS, view, state.refOf("backends")),
     },
-    claudeCode,
+    models: {
+      supported: deps.modelProxy === true,
+      inUse: modelsInUse(state.config),
+      editor: editorView(MODELS, view, state.refOf("models")),
+    },
     installer: installerProxyKeys(deps),
     checkDefaults: DEFAULT_CHECK_HOSTS,
   };

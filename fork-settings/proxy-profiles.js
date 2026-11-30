@@ -136,7 +136,7 @@ const implicitId = (url) => `u-${createHmac("sha256", idKey).update(httpUrl(url)
 
 /**
  * Every proxy the page lists: the stored ones, then each URL in use that is not stored (the managed
- * proxy first, then URL targets of the backend and route rules). uses: [{ url, kind: managed|backend|route,
+ * proxy first, then URL targets of the backend and route rules). uses: [{ url, kind: managed|backend|route|model|consumer,
  * key }]. Returns [{ id, name, url, stored }].
  */
 export function proxyRegistry({ stored = [], uses = [], managedSource = null }) {
@@ -161,7 +161,7 @@ export function ruleUses(kind, raw) {
   const parsed = parseProxyRules(kind, raw ?? "");
   if (parsed.error) return [];
   return parsed.rules.filter((r) => r.target !== "proxy" && r.target !== "direct")
-    .flatMap((r) => r.keys.map((key) => ({ url: r.target, kind: kind === "routes" ? "route" : "backend", key })));
+    .flatMap((r) => r.keys.map((key) => ({ url: r.target, kind: kind === "routes" ? "route" : kind === "models" ? "model" : "backend", key })));
 }
 
 /**

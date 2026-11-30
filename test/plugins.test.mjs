@@ -160,11 +160,11 @@ test("fork settings: every fork variable is listed with kind, default and range"
     "OPENCLAW_CATALOG_CONTINUATION_MAX_ITEMS", "OPENCLAW_CATALOG_CONTINUATION_MAX_BYTES", "OPENCLAW_CATALOG_IMPORT_OWNER",
     "OPENCLAW_MEMORY_INDEX_ON_START", "OPENCLAW_CLAUDE_CHROME", "OPENCLAW_CLAUDE_PROMPT_SUGGESTIONS",
     "OPENCLAW_SESSION_OBSERVER_MIN_INTERVAL_MS", "OPENCLAW_ACTIVITY_RECAP_MIN_INTERVAL_MS", "OPENCLAW_PLUGIN_GATEWAY_METHODS",
-    "OPENCLAW_RESTART_AGENT_RUN_WAIT_MS", "OPENCLAW_PROXY_ROUTES", "OPENCLAW_CLI_BACKEND_PROXY", "OPENCLAW_ASSISTANT_MEDIA_ROOTS"]) {
+    "OPENCLAW_RESTART_AGENT_RUN_WAIT_MS", "OPENCLAW_PROXY_ROUTES", "OPENCLAW_CLI_BACKEND_PROXY", "OPENCLAW_MODEL_PROXY", "OPENCLAW_ASSISTANT_MEDIA_ROOTS"]) {
     assert.ok(names.includes(name), name);
   }
   for (const s of FORK_SETTINGS) {
-    assert.ok(["int", "flag", "grants", "wait", "routes", "backends", "folders"].includes(s.kind) && s.about && s.where, s.name);
+    assert.ok(["int", "flag", "grants", "wait", "routes", "backends", "models", "folders"].includes(s.kind) && s.about && s.where, s.name);
     if (s.kind === "int") assert.ok(s.unit && s.min <= s.default && s.default <= s.max, s.name);
     if (s.kind === "wait") assert.ok(s.unit && s.default === null && s.min === s.above + 1 && s.min < s.max, s.name);
   }

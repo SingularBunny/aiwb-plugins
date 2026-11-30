@@ -23,7 +23,7 @@ The judge model is any OpenAI-compatible provider (AI-agnostic) or Claude CLI:
 Anything missing from the environment is read from ~/.openclaw/.env (the same file the Gateway uses).
 
 The request bypasses the environment proxy: the key is never sent through someone else's proxy;
-use your own proxy only explicitly, via WORKBENCH_JUDGE_PROXY.
+use your own proxy only explicitly, via WORKBENCH_JUDGE_PROXY (`direct`: none; WORKBENCH_PROXY_ENABLED=0 turns it off).
 
 Exit code: 0 — verdict given (PASS or FAIL); 2 — NOT EVALUATED; 1 — invalid invocation.
 The OpenClaw Gateway (`/v1/chat/completions`) is not used as the judge: it runs an agent with its
@@ -65,6 +65,8 @@ TIMEOUT_SECONDS = 120  # chosen, not measured
 # keys with a smaller credit limit (HTTP 402). A verdict is a few hundred tokens; chosen, not measured.
 DEFAULT_MAX_TOKENS = 4096
 
+PROXY_SWITCH = "WORKBENCH_PROXY_ENABLED"  # 0: every proxy of the workbench is off
+
 
 def load_env(env: dict, env_file: Path) -> dict:
     """Environment on top of ~/.openclaw/.env: the file does not override explicitly set values."""
@@ -74,8 +76,18 @@ def load_env(env: dict, env_file: Path) -> dict:
             key, sep, value = line.partition("=")
             if sep and key.strip() and not key.lstrip().startswith("#"):
                 merged[key.strip()] = value.strip()
+    in_file = merged.get(PROXY_SWITCH)
     merged.update({k: v for k, v in env.items() if v})
+    if in_file:  # the Proxy page writes the switch there; the Gateway's environment may hold an older value
+        merged[PROXY_SWITCH] = in_file
     return merged
+
+
+def judge_proxy(env: dict) -> str:
+    """WORKBENCH_JUDGE_PROXY, or no proxy when it is `direct` or the proxies are switched off."""
+    proxy = env.get("WORKBENCH_JUDGE_PROXY", "")
+    off = env.get(PROXY_SWITCH, "").strip().strip("'\"").lower() in ("0", "false", "no", "off")
+    return "" if off or proxy.strip().lower() == "direct" else proxy
 
 
 def settings(env: dict) -> dict:
@@ -89,7 +101,7 @@ def settings(env: dict) -> dict:
         "model": model,
         "base_url": env.get("WORKBENCH_JUDGE_BASE_URL", "https://openrouter.ai/api/v1").rstrip("/"),
         "api_key": env.get("WORKBENCH_JUDGE_API_KEY") or env.get("OPENROUTER_API_KEY", ""),
-        "proxy": env.get("WORKBENCH_JUDGE_PROXY", ""),
+        "proxy": judge_proxy(env),
         "max_tokens": int(env.get("WORKBENCH_JUDGE_MAX_TOKENS") or DEFAULT_MAX_TOKENS),
         "criteria": criteria,
         "panel": [m.strip() for m in env.get("WORKBENCH_JUDGE_PANEL", "").split(",") if m.strip()][:2],

@@ -4,7 +4,8 @@
 // proxy at the top (aiwb-fork-settings.proxyUse), a list of named proxies (proxyProfile: add, rename,
 // change address, remove), then per-site rules and per-CLI-backend choices that pick the default
 // proxy, direct or (backends) any listed proxy; lists are saved through aiwb-fork-settings.set after a
-// confirmation. All writes are operator.admin and carry the revision they were read at. Proxy URLs
+// confirmation. The switch covers every consumer (Claude Code, CLI backends, Junie, judge, installer); each
+// has a picker (proxyConsumer), and each model has one (OPENCLAW_MODEL_PROXY). All writes are operator.admin and carry the revision they were read at. Proxy URLs
 // never reach the page: a proxy is an id, a name and scheme://host:port; a typed address goes to the
 // Gateway once and is never shown again. The check (proxyCheck, operator.admin) requests each host
 // directly and through a proxy picked on the page (the default one unless another is picked).
@@ -15,10 +16,21 @@ const PLUGIN_ID = "aiwb-fork-settings";
 const PAGE_ID = "proxy";
 const METHODS = {
   proxy: `${PLUGIN_ID}.proxy`, set: `${PLUGIN_ID}.set`, check: `${PLUGIN_ID}.proxyCheck`,
-  use: `${PLUGIN_ID}.proxyUse`, profile: `${PLUGIN_ID}.proxyProfile`,
+  use: `${PLUGIN_ID}.proxyUse`, consumer: `${PLUGIN_ID}.proxyConsumer`, profile: `${PLUGIN_ID}.proxyProfile`,
 };
 const ROUTES = "OPENCLAW_PROXY_ROUTES";
 const BACKENDS = "OPENCLAW_CLI_BACKEND_PROXY";
+const MODELS = "OPENCLAW_MODEL_PROXY";
+/** Rows a model search shows at once. */
+export const MODEL_ROWS = 60;
+const CONSUMERS = {
+  gateway: ["OpenClaw Gateway", "Restarts the Gateway (after running agent turns finish)."],
+  "claude-code": ["Claude Code and Claude chats", "Read when a claude process starts: the Gateway restarts so that chats get it; Claude Code in a terminal, on its next start."],
+  backends: ["CLI backends with their own proxy", "Next CLI backend run; turning off or on restarts the Gateway. Targets are in CLI backend proxy below."],
+  junie: ["Junie", "Next Junie session after the Gateway restart."],
+  judge: ["Answer judge", "On and off: the next judge run. A different proxy: after the Gateway restart."],
+  installer: ["Installer downloads and reinstall", "Next installer run; it keeps every consumer off while the switch is off."],
+};
 const HOST_SUFFIX = /^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$/;
 const BACKEND_ID = /^[a-z0-9][a-z0-9._-]*$/;
 const ERRORS = {
@@ -53,8 +65,8 @@ export function proxyUrlProblem(raw) {
 
 /** What uses a proxy, as words: usedBy entries from the Gateway (default, backend:<id>, route:<host>, claude-code). */
 export function usedByText(usedBy = []) {
-  return usedBy.map((u) => (u === "default" ? "default proxy" : u === "claude-code" ? "Claude Code settings.json"
-    : u.startsWith("backend:") ? `backend ${u.slice(8)}` : u.startsWith("route:") ? `site ${u.slice(6)}` : u)).join(", ");
+  return usedBy.map((u) => (u === "default" ? "default proxy" : u === "claude-code" ? "Claude Code"
+    : u.startsWith("backend:") ? `backend ${u.slice(8)}` : u.startsWith("model:") ? `model ${u.slice(6)}` : u === "junie" ? "Junie" : u === "judge" ? "answer judge" : u.startsWith("route:") ? `site ${u.slice(6)}` : u)).join(", ");
 }
 
 /**
@@ -79,6 +91,29 @@ export function previewValue(kind, draft, nameOf = () => null) {
   return rules.join(";");
 }
 
+/**
+ * Model rows to show: { provider: [{ ref, name, inUse }] }. Without a search: models in use or with an entry;
+ * with one: every match, at most MODEL_ROWS. `<provider>/*` refs only name the provider.
+ */
+export function modelGroups({ catalog = [], inUse = [], entries = [], query = "" }) {
+  const rows = new Map();
+  const add = (ref, extra) => {
+    const key = ref.toLowerCase();
+    rows.set(key, { ref, name: "", ...rows.get(key), ...extra });
+  };
+  for (const m of catalog) if (m?.provider && m?.id) add(`${m.provider}/${m.id}`, { name: m.name || "" });
+  const providers = new Set();
+  for (const ref of inUse) ref.endsWith("/*") ? providers.add(ref.slice(0, -2)) : add(ref, { inUse: true });
+  for (const { key } of entries) key.endsWith("/*") ? providers.add(key.slice(0, -2)) : add(key, { override: true });
+  const words = query.toLowerCase().split(/\s+/).filter(Boolean);
+  const all = [...rows.values()].filter((r) => (words.length ? words.every((w) => `${r.ref} ${r.name}`.toLowerCase().includes(w)) : r.inUse || r.override));
+  const shown = all.slice(0, MODEL_ROWS);
+  const groups = {};
+  if (!words.length) for (const p of providers) groups[p] = [];
+  for (const r of shown) (groups[r.ref.split("/")[0]] ??= []).push(r);
+  return { groups, hidden: all.length - shown.length };
+}
+
 const cloneDraft = (editor) => ({ entries: (editor?.entries || []).map((e) => ({ ...e })), fallback: editor?.fallback ?? null });
 const sameDraft = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const legacyLabel = (t) => `<proxy URL #${Number(String(t).slice(4)) + 1}>`;
@@ -98,14 +133,18 @@ function mountProxyPage(container, context) {
   let checkVia = "";
   let pickedDefault = "";
   let disposed = false;
-  const drafts = { [ROUTES]: null, [BACKENDS]: null };
+  const drafts = { [ROUTES]: null, [BACKENDS]: null, [MODELS]: null };
+  let catalog = null;
+  let catalogError = "";
+  let sessionModels = [];
+  let modelQuery = "";
   const page = el("section", { class: "aiwb-proxy" });
   const overlay = el("div");
   container.append(page, overlay);
   const clock = new Intl.DateTimeFormat(host.locale || undefined, { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
   const canAdmin = () => Boolean(host.connection?.connected && host.connection?.canAdmin);
-  const editorOf = (name) => (name === ROUTES ? data?.routes?.editor : data?.backends?.editor);
+  const editorOf = (name) => (name === ROUTES ? data?.routes?.editor : name === MODELS ? data?.models?.editor : data?.backends?.editor);
   const dirty = (name) => Boolean(drafts[name] && !sameDraft({ entries: drafts[name].entries, fallback: drafts[name].fallback }, drafts[name].origin));
   const freshDraft = (editor) => ({ ...cloneDraft(editor), revision: editor.revision, origin: cloneDraft(editor) });
   const proxies = () => data?.proxies?.list || [];
@@ -129,7 +168,7 @@ function mountProxyPage(container, context) {
     render();
     try {
       data = await host.request(METHODS.proxy, {});
-      for (const name of [ROUTES, BACKENDS]) {
+      for (const name of [ROUTES, BACKENDS, MODELS]) {
         // Keep unsaved edits; start from the stored value otherwise.
         if (!dirty(name)) drafts[name] = freshDraft(editorOf(name));
       }
@@ -144,6 +183,25 @@ function mountProxyPage(container, context) {
     }
     render();
   }
+
+  /** The model catalog and the models chats use: loaded once, on the first render that needs it. */
+  async function loadModels() {
+    if (catalog || !data?.models?.supported) return;
+    catalog = [];
+    try {
+      catalog = (await host.request("models.list", { view: "all" })).models || [];
+    } catch (failure) {
+      catalogError = `The model list is unavailable: ${failure?.message || failure}`;
+    }
+    try {
+      const rows = (await host.request("sessions.list", { limit: 200 })).sessions || [];
+      sessionModels = [...new Set(rows.filter((r) => r.modelProvider && r.model).map((r) => `${r.modelProvider}/${r.model}`))];
+    } catch {}
+    render();
+  }
+
+  const consumerName = (id) => CONSUMERS[id]?.[0] || id;
+  const consumerErrors = (answer) => (answer.consumers || []).filter((c) => c.result === "error").map((c) => `${consumerName(c.id)}: ${c.error}`);
 
   /** What happens after a proxy.* change, for the confirmation and the notice. */
   const restartText = (restart) => (restart === "automatic"
@@ -174,6 +232,9 @@ function mountProxyPage(container, context) {
         ...warnings.map((w) => message("warn", w)),
         preview.restart && preview.restart !== "none" ? hint(restartText(preview.restart)) : null,
         installerText(preview) ? hint(installerText(preview)) : null,
+        (preview.consumers || []).some((c) => c.result === "changed")
+          ? hint(`Changes: ${preview.consumers.filter((c) => c.result === "changed").map((c) => consumerName(c.id)).join(", ")}.`) : null,
+        ...consumerErrors(preview).map((e) => message("danger", `Will not change — ${e}`)),
         preview.installerNote ? message("warn", preview.installerNote) : null);
       if (!(await confirm(title, content, danger)) || disposed) return;
       saving = true;
@@ -181,6 +242,11 @@ function mountProxyPage(container, context) {
       const answer = await host.request(method, body);
       notice = [done(answer), answer.restart && answer.restart !== "none" ? restartText(answer.restart) : "",
         installerText(answer), answer.installerNote || ""].filter(Boolean).join(" ");
+      const failed = consumerErrors(answer);
+      if (failed.length) {
+        notice = "";
+        error = `Not complete — still as before: ${failed.join("; ")}.`;
+      }
     } catch (failure) {
       error = `Not saved: ${failure?.message || failure}`;
     } finally {
@@ -189,28 +255,29 @@ function mountProxyPage(container, context) {
     await refresh();
   }
 
-  /** What stays proxied while the managed proxy is off (shown before switching it off). */
-  function stillProxied() {
-    const out = [];
-    for (const b of data?.backends?.effective || []) {
-      if (b.effective === "url") out.push(`CLI backend ${b.id} keeps its own proxy${b.profileId ? ` (${nameOf(b.profileId)})` : ""}; set it to direct below to stop that too.`);
-    }
-    if (data?.claudeCode?.keys?.HTTPS_PROXY || data?.claudeCode?.keys?.HTTP_PROXY) {
-      out.push(`Claude Code keeps the proxy in ${data.claudeCode.file} (its env block, written by the installer key WORKBENCH_CLAUDE_CODE_PROXY); it is not changed here.`);
-    }
-    return out;
-  }
-
-  function toggle() {
-    const on = !data.proxies.enabled;
+  function toggle(on) {
     const p = defaultProxy();
     return write(METHODS.use, { enabled: on }, {
       title: on ? "Turn the proxy on" : "Turn the proxy off",
-      lead: on ? `OpenClaw traffic goes through ${p ? `${p.name} (${p.address})` : "the default proxy"}, as the site rules below say.`
-        : "OpenClaw connects directly; the proxy list and the rules stay as they are for turning it on again.",
-      warnings: on ? [] : stillProxied(),
+      lead: on ? `OpenClaw goes through ${p ? `${p.name} (${p.address})` : "the default proxy"} as the rules below say, and every consumer gets back the proxy it had.`
+        : "Everything connects directly: OpenClaw, Claude Code and Claude chats, CLI backends, Junie, the judge and the installer. Profiles, rules and addresses stay for turning it on again.",
       danger: !on,
-      done: (a) => (a.enabled ? "The proxy is on." : "The proxy is off."),
+      done: (a) => (a.enabled ? "The proxy is on." : "The proxy is off for everything."),
+    });
+  }
+
+  function restartNow() {
+    return write(METHODS.use, { restart: true }, {
+      title: "Restart the Gateway", lead: "Running Claude, Junie and other agent processes start again with the current proxy settings.",
+      done: () => "Restart requested.",
+    });
+  }
+
+  function pickConsumer(id, target) {
+    return write(METHODS.consumer, { id, target }, {
+      title: `Proxy of ${consumerName(id)}`,
+      lead: `${consumerName(id)} uses ${target === "direct" ? "a direct connection" : target === "default" ? "the default proxy, also when it changes" : target === "pool" ? "the proxy pool" : nameOf(target.slice(8))}.`,
+      done: (a) => `Saved for ${consumerName(id)}.${a.off ? " The proxy is off now; this applies when it is turned on." : ""}`,
     });
   }
 
@@ -300,9 +367,11 @@ function mountProxyPage(container, context) {
 
   const draftBody = (name) => ({ entries: drafts[name].entries.map(({ key, target }) => ({ key, target })), fallback: name === ROUTES ? drafts[name].fallback : null });
 
+  const kindOf = (name) => (name === ROUTES ? "routes" : name === MODELS ? "models" : "backends");
+
   async function save(name) {
     if (!canAdmin() || saving) return;
-    const kind = name === ROUTES ? "routes" : "backends";
+    const kind = kindOf(name);
     const params = { name, rules: draftBody(name), revision: drafts[name].revision };
     saving = true;
     error = "";
@@ -313,16 +382,17 @@ function mountProxyPage(container, context) {
       const result = preview.unset ? `${name} is removed` : `${name}=${preview.stored}`;
       const body = el("div", { class: "aiwb-proxy__confirm" },
         el("p", {}, preview.unset
-          ? (kind === "routes" ? "The list is empty: the setting is removed and every site goes through the proxy." : "The list is empty: the setting is removed; backends follow their API host route.")
+          ? (kind === "routes" ? "The list is empty: the setting is removed and every site goes through the proxy." : kind === "models" ? "The list is empty: the setting is removed; models follow the CLI backend and site rules." : "The list is empty: the setting is removed; backends follow their API host route.")
           : "The setting will be written to env.vars:"),
         el("pre", { class: "aiwb-proxy__code" }, result),
         preview.overriddenByEnvironment ? message("warn", "A value from the process environment or ~/.openclaw/.env wins over env.vars; this change has no effect until it is removed there.") : null,
         installerText(preview) ? hint(installerText(preview)) : null,
         preview.installerNote ? message("warn", preview.installerNote) : null,
-        hint(kind === "routes" ? "Applies without a restart: the fork reads it on the next connection." : "Applies without a restart: the next CLI backend run gets it."));
+        hint(kind === "routes" ? "Applies without a restart: the fork reads it on the next connection." : preview.parked ? "The proxy is off: the list is kept for turning it on; the Gateway restarts."
+          : kind === "models" ? "Applies without a restart: the next request of the model gets it." : "Applies without a restart: the next CLI backend run gets it."));
       saving = false;
       render();
-      if (!(await confirm(`Save ${kind === "routes" ? "site rules" : "CLI backend proxy"}`, body)) || disposed) return;
+      if (!(await confirm(`Save ${kind === "routes" ? "site rules" : kind === "models" ? "model proxies" : "CLI backend proxy"}`, body)) || disposed) return;
       saving = true;
       render();
       const done = await host.request(METHODS.set, params);
@@ -373,7 +443,7 @@ function mountProxyPage(container, context) {
     const updated = data ? `Updated ${clock.format(new Date(data.generatedAt))}` : "";
     return el("header", { class: "aiwb-proxy__header" },
       el("div", {}, el("h1", {}, "Proxy"),
-        hint("Turn the proxy on or off, keep several proxies and pick one per site or CLI backend, and check which hosts need a proxy.")),
+        hint("One switch for every proxy, named proxy profiles, a profile per model, site, CLI backend and consumer, and a check of which hosts need a proxy.")),
       el("div", { class: "aiwb-proxy__toolbar" },
         el("span", { class: "aiwb-proxy__hint", "aria-live": "polite" }, loading ? "Refreshing…" : updated),
         el("button", { type: "button", class: "btn", disabled: loading, onclick: refresh }, "Refresh")));
@@ -400,11 +470,13 @@ function mountProxyPage(container, context) {
     if (!p || !ps) return null;
     const r = data.routes;
     const current = defaultProxy();
-    const on = ps.enabled;
-    const state = on ? badge("ON", "ok") : badge("OFF", "muted");
-    const summary = on
+    const overall = data.consumers?.overall ?? (ps.enabled ? "on" : "off");
+    const on = overall === "on";
+    const state = on ? badge("ON", "ok") : overall === "partial" ? badge("PARTLY ON", "warn") : badge("OFF", "muted");
+    const summary = overall === "partial" ? "Some consumers use a proxy and some do not (see Consumers). Turn off switches all of them off."
+      : on
       ? `OpenClaw goes through ${current ? `${current.name} (${current.address})` : "the default proxy"}${r.state === "active" ? " for the sites the rules below send to the proxy; other sites connect directly or as the * rule says." : "."}`
-      : current ? "Everything OpenClaw connects to goes direct." : "No proxy yet: add one below and make it the default.";
+      : current ? "Everything connects directly." : "No proxy yet: add one below and make it the default.";
     const pending = ps.pendingRestart
       ? message("warn", ps.restart === "automatic"
         ? "Saved; the Gateway applies it on its restart, which waits for running agent turns. If this stays, see the Gateway log."
@@ -418,10 +490,14 @@ function mountProxyPage(container, context) {
     return el("section", { class: "aiwb-proxy__section aiwb-proxy__switch" },
       el("div", { class: "aiwb-proxy__section-head" },
         el("h2", {}, "Proxy ", state),
-        canAdmin() ? el("button", { type: "button", class: on ? "btn danger" : "btn primary", disabled: saving || (!on && !current && !pickedDefault),
-          onclick: () => (on || current ? toggle() : turnOnWith(pickedDefault)) }, on ? "Turn off" : "Turn on") : null),
+        canAdmin() ? el("div", { class: "aiwb-proxy__actions" },
+          on ? null : el("button", { type: "button", class: overall === "partial" ? "btn" : "btn primary", disabled: saving || (!current && !pickedDefault),
+            onclick: () => (current ? toggle(true) : turnOnWith(pickedDefault)) }, "Turn on"),
+          overall === "on" || overall === "partial" ? el("button", { type: "button", class: "btn danger", disabled: saving, onclick: () => toggle(false) }, "Turn off") : null,
+          data.consumers?.notKept ? el("button", { type: "button", class: "btn", disabled: saving, onclick: () => toggle(false) }, "Keep off on reinstall") : null) : null),
       el("p", {}, summary),
       pending,
+      data.consumers?.notKept ? message("warn", "Everything is off now, but the installer does not know it: a reinstall would set the proxies from ~/.openclaw/.env again. “Keep off on reinstall” records the switch.") : null,
       proxies().length ? el("div", { class: "aiwb-proxy__add" }, el("span", {}, "Default proxy:"), select,
         canAdmin() ? el("button", { type: "button", class: "btn", disabled: saving || !pickedDefault || pickedDefault === ps.defaultId,
           onclick: () => makeDefault(pickedDefault) }, "Use this proxy") : null) : null,
@@ -448,7 +524,7 @@ function mountProxyPage(container, context) {
       el("td", {}, canAdmin() ? el("div", { class: "aiwb-proxy__cell-actions" },
         p.default ? null : el("button", { type: "button", class: "btn btn--sm", disabled: saving, onclick: () => makeDefault(p.id) }, "Make default"),
         el("button", { type: "button", class: "btn btn--sm", disabled: saving, onclick: () => editProxy(p) }, "Edit"),
-        p.default || p.usedBy.some((u) => u !== "claude-code") ? null
+        p.default || p.usedBy.length ? null
           : el("button", { type: "button", class: "btn btn--sm", disabled: saving, onclick: () => removeProxy(p) }, "Remove")) : null)));
     const nameInput = el("input", { type: "text", class: "aiwb-proxy__input", placeholder: "name, e.g. Office", "aria-label": "Proxy name", maxlength: "40", disabled: !canAdmin() });
     const urlInput = el("input", { type: "text", class: "aiwb-proxy__input aiwb-proxy__input--wide", autocomplete: "off", spellcheck: "false",
@@ -474,9 +550,9 @@ function mountProxyPage(container, context) {
       await addProxy(nameInput.value.trim(), url);
     };
     return el("section", { class: "aiwb-proxy__section" },
-      el("div", { class: "aiwb-proxy__section-head" }, el("h2", {}, "Proxies"),
+      el("div", { class: "aiwb-proxy__section-head" }, el("h2", {}, "Proxy profiles"),
         el("span", { class: "aiwb-proxy__hint" }, `${proxies().length} listed`)),
-      hint(`Every proxy you use, by name. The default one carries OpenClaw's traffic; ${siteProxies() ? "a site or a CLI backend" : "a CLI backend"} can use any of them. Addresses are shown without passwords.`),
+      hint(`Every proxy you use, by name. The default one carries OpenClaw's traffic; a model, ${siteProxies() ? "a site, " : ""}a CLI backend, Claude Code, Junie and the judge can use any of them. Addresses are shown without passwords.`),
       el("table", { class: "aiwb-proxy__table" },
         el("thead", {}, el("tr", {}, ["Name", "Address", "Used by", ""].map((h) => el("th", {}, h)))),
         el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colspan: "4", class: "aiwb-proxy__hint" }, "No proxies yet.")))),
@@ -496,10 +572,10 @@ function mountProxyPage(container, context) {
   function targetOptions(kind, value) {
     const def = defaultProxy();
     const options = [
-      { value: "proxy", label: kind === "routes" ? `default proxy${def ? ` (${def.name})` : ""}` : `Gateway proxy env${def ? ` (default: ${def.name})` : ""}` },
+      { value: "proxy", label: kind !== "backends" ? `default proxy${def ? ` (${def.name})` : ""}` : `Gateway proxy env${def ? ` (default: ${def.name})` : ""}` },
       { value: "direct", label: "direct" },
     ];
-    if (kind === "backends") for (const p of proxies()) options.push({ value: `profile:${p.id}`, label: `${p.name} (${p.address})` });
+    if (kind !== "routes") for (const p of proxies()) options.push({ value: `profile:${p.id}`, label: `${p.name} (${p.address})` });
     if (kind === "routes" && siteProxies()) {
       for (const p of proxies()) if (!def || p.id !== def.id) options.push({ value: `profile:${p.id}`, label: `${p.name} (${p.address})` });
     }
@@ -518,7 +594,7 @@ function mountProxyPage(container, context) {
   }
 
   function editorSection(name) {
-    const kind = name === ROUTES ? "routes" : "backends";
+    const kind = kindOf(name);
     const editor = editorOf(name);
     const draft = drafts[name];
     if (!editor || !draft) return null;
@@ -592,7 +668,7 @@ function mountProxyPage(container, context) {
       el("table", { class: "aiwb-proxy__table" },
         el("thead", {}, el("tr", {}, ["Backend", "In effect", "Decided by"].map((h) => el("th", {}, h)))),
         el("tbody", {}, b.effective.map((e) => el("tr", {}, el("td", {}, el("code", {}, e.id)), el("td", {}, what(e)), el("td", {}, by(e)))))),
-      hint("Claude CLI agents load user settings, so proxy keys in Claude Code's settings.json (below) override what is set here."));
+      hint("Claude CLI chats load Claude Code's settings: while Claude Code has a proxy under Consumers, it wins over the entry of claude-cli."));
   }
 
   function result(r) {
@@ -639,34 +715,104 @@ function mountProxyPage(container, context) {
       rows.length ? hint(offers ? "“Add to sites” changes the Sites list above; save it to apply." : "Checked through a proxy other than the default: the site rules use the default proxy, so no rule changes are offered.") : null);
   }
 
-  function claudeSection() {
-    const c = data?.claudeCode;
+  function consumersSection() {
+    const c = data?.consumers;
     if (!c) return null;
+    const tone = { on: "ok", off: "muted", none: "muted", unknown: "danger" };
+    const text = { on: "on", off: "off", none: "no proxy set", unknown: "unknown" };
+    const rows = c.list.map((x) => {
+      const def = defaultProxy();
+      const options = [["default", `default proxy${def ? ` (${def.name})` : ""}`], ["direct", "direct"],
+        ...(x.id === "junie" ? [["pool", "proxy pool"]] : []), ...proxies().map((p) => [`profile:${p.id}`, `${p.name} (${p.address})`])];
+      const select = x.pickable ? el("select", { "aria-label": `Proxy of ${consumerName(x.id)}`, disabled: !canAdmin() || saving,
+        onchange: () => { void pickConsumer(x.id, select.value).then(() => render()); } },
+        x.choice ? null : el("option", { value: "", selected: true, disabled: true }, "other"),
+        options.map(([v, label]) => el("option", { value: v, selected: v === x.choice }, label))) : null;
+      return el("tr", {}, el("td", {}, consumerName(x.id), x.file ? el("span", { class: "aiwb-proxy__hint" }, ` ${x.file}`) : null),
+        el("td", {}, badge(text[x.state], tone[x.state]), x.pending ? badge("after restart", "warn") : null),
+        el("td", {}, select || (x.profileId ? nameOf(x.profileId) : "")),
+        el("td", { class: "aiwb-proxy__hint" }, CONSUMERS[x.id]?.[1] || "", x.error ? message("danger", x.error) : null));
+    });
     return el("section", { class: "aiwb-proxy__section" },
-      el("h2", {}, "Claude Code"),
-      hint("Claude Code's own proxy lives in the env block of ", el("code", {}, c.file),
-        " (the installer key WORKBENCH_CLAUDE_CODE_PROXY writes it) and is not edited here: turning the proxy off or changing the default does not change it. Only whether each key is set is shown."),
-      !c.found ? hint("The file does not exist.") : c.error ? message("warn", `The file is ${c.error}.`) : null,
-      el("div", { class: "aiwb-proxy__keys" }, Object.entries(c.keys).map(([k, set]) =>
-        el("span", {}, el("code", {}, k), set ? badge("set", "ok") : badge("not set", "muted")))),
-      c.profileId ? hint(`HTTPS_PROXY there is ${nameOf(c.profileId) || "a listed proxy"}.`) : null);
+      el("div", { class: "aiwb-proxy__section-head" }, el("h2", {}, "Consumers"),
+        canAdmin() ? el("button", { type: "button", class: "btn btn--sm", disabled: saving, onclick: restartNow }, "Restart the Gateway…") : null),
+      hint("Everything that can use a proxy. The switch above turns all of them off and back on; a choice here is kept while the proxy is off. "
+        + "Processes that already run keep the proxy they started with until the restart."),
+      el("table", { class: "aiwb-proxy__table" },
+        el("thead", {}, el("tr", {}, ["Consumer", "Now", "Proxy", "Applies"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, rows)));
+  }
+
+  function modelsSection() {
+    const m = data?.models;
+    const draft = drafts[MODELS];
+    if (!m || !draft) return null;
+    if (!m.supported) {
+      return el("section", { class: "aiwb-proxy__section", "aria-disabled": "true" }, el("h2", {}, "Models"),
+        message("warn", "A proxy profile per model needs a newer OpenClaw fork in the Gateway (fork feature model-proxy); this one does not have it, so the choices are disabled."));
+    }
+    if (!catalog) void loadModels();
+    const entry = (ref) => draft.entries.find((e) => e.key.toLowerCase() === ref.toLowerCase());
+    const choose = (ref, target) => {
+      const i = draft.entries.findIndex((e) => e.key.toLowerCase() === ref.toLowerCase());
+      if (i >= 0) draft.entries.splice(i, 1);
+      if (target) draft.entries.push({ key: ref, target });
+      render();
+    };
+    const picker = (ref, none) => {
+      const value = entry(ref)?.target ?? "";
+      const select = el("select", { "aria-label": `Proxy of ${ref}`, disabled: !canAdmin(), onchange: () => choose(ref, select.value) },
+        el("option", { value: "", selected: !value }, none),
+        targetOptions("models", value).map((o) => el("option", { value: o.value, selected: o.value === value }, o.label)));
+      return select;
+    };
+    const { groups, hidden } = modelGroups({ catalog: catalog || [], inUse: [...m.inUse, ...sessionModels], entries: draft.entries, query: modelQuery });
+    const rows = Object.entries(groups).sort(([a], [b]) => a.localeCompare(b)).flatMap(([provider, list]) => [
+      el("tr", { class: "aiwb-proxy__group" }, el("th", { scope: "rowgroup" }, provider, el("span", { class: "aiwb-proxy__hint" }, " every model")), el("td", {}, picker(`${provider}/*`, "by site and CLI backend rules"))),
+      ...list.map((r) => el("tr", {}, el("td", {}, el("code", {}, r.ref.slice(provider.length + 1)), r.name ? el("span", { class: "aiwb-proxy__hint" }, ` ${r.name}`) : null, r.inUse ? badge("in use", "muted") : null),
+        el("td", {}, picker(r.ref, "Provider default"))))]);
+    const search = el("input", { type: "search", class: "aiwb-proxy__input aiwb-proxy__input--wide", value: modelQuery, placeholder: "find a model", "aria-label": "Find a model", id: "aiwb-proxy-model-search",
+      oninput: (event) => {
+        modelQuery = event.target.value;
+        const at = event.target.selectionStart;
+        render();
+        const next = page.querySelector("#aiwb-proxy-model-search");
+        next?.focus();
+        next?.setSelectionRange(at, at);
+      } });
+    const isDirty = dirty(MODELS);
+    const changed = draft.revision !== m.editor.revision;
+    return el("section", { class: "aiwb-proxy__section" },
+      el("div", { class: "aiwb-proxy__section-head" }, el("h2", {}, "Models"), el("span", { class: "aiwb-proxy__hint" }, el("code", {}, MODELS))),
+      hint("A proxy profile for each model; two models of one provider may use different ones. A model without its own choice follows its provider, then the CLI backend and site rules, then the default proxy. While the proxy is off every model connects directly and the choices stay. "
+        + "Junie and other ACP agents choose their model themselves: their proxy is under Consumers."),
+      catalogError ? message("warn", catalogError) : null,
+      m.editor.error ? message("warn", `The stored value is invalid (${m.editor.error}); saving replaces it.`) : null,
+      changed ? message("warn", "The stored value changed since editing began; discard to load it.") : null,
+      search,
+      el("table", { class: "aiwb-proxy__table" }, el("thead", {}, el("tr", {}, ["Model", "Through"].map((h) => el("th", {}, h)))),
+        el("tbody", {}, rows.length ? rows : el("tr", {}, el("td", { colspan: "2", class: "aiwb-proxy__hint" }, modelQuery ? "No such model." : "No models in use; search for one.")))),
+      hidden > 0 ? hint(`${hidden} more match; narrow the search.`) : modelQuery ? null : hint("Models in use or with their own choice are shown; search for the others."),
+      canAdmin() ? el("div", { class: "aiwb-proxy__actions" },
+        el("button", { type: "button", class: "btn", disabled: !isDirty && !changed, onclick: () => { drafts[MODELS] = null; void refresh(); } }, "Discard changes"),
+        el("button", { type: "button", class: "btn primary", disabled: !isDirty || saving || changed, onclick: () => save(MODELS) }, "Save…")) : null);
   }
 
   function installerSection() {
     const i = data?.installer;
     if (!i?.rewritesRoutes) return null;
-    return hint("The installer sets the proxy from WORKBENCH_PROXY_URL and WORKBENCH_PROXY_ROUTES (or WORKBENCH_PROXY_HOSTS) in ~/.openclaw/.env on each install. "
-      + "Changing the default proxy, its address or the site rules here updates WORKBENCH_PROXY_URL and WORKBENCH_PROXY_ROUTES there too, so a reinstall keeps them "
-      + "(WORKBENCH_PROXY_ROUTES wins over WORKBENCH_PROXY_HOSTS; a profile's ENV that sets WORKBENCH_PROXY_ROUTES would still win over .env). On/off, the proxy list and the CLI backend proxy are not touched by the installer.");
+    return hint("The installer sets the proxies from the WORKBENCH_* keys in ~/.openclaw/.env on each install. This page keeps them in line: the switch is WORKBENCH_PROXY_ENABLED, "
+      + "the default proxy, its address and the site rules are WORKBENCH_PROXY_URL and WORKBENCH_PROXY_ROUTES, the consumers have their own keys. "
+      + "A profile whose ENV sets one of these keys still wins over .env. Profiles, model choices and the CLI backend proxy are not touched by the installer.");
   }
 
   function render() {
     if (disposed) return;
     const parts = [header(), ...messages(),
       !data && !error ? hint("Loading…") : null,
-      switchSection(), proxiesSection(), editorSection(ROUTES),
+      switchSection(), consumersSection(), proxiesSection(), modelsSection(), editorSection(ROUTES),
       data ? el("section", { class: "aiwb-proxy__section" }, el("h2", {}, "CLI backends in effect"), backendsEffective()) : null,
-      editorSection(BACKENDS), checkSection(), claudeSection(), installerSection()];
+      editorSection(BACKENDS), checkSection(), installerSection()];
     page.replaceChildren(...parts.flat().filter(Boolean));
   }
 
@@ -687,7 +833,7 @@ function mountProxyPage(container, context) {
     update(next) {
       const wasPresented = ctx.presented;
       ctx = next;
-      if (ctx.presented && !wasPresented && !dirty(ROUTES) && !dirty(BACKENDS)) void refresh();
+      if (ctx.presented && !wasPresented && ![ROUTES, BACKENDS, MODELS].some(dirty)) void refresh();
     },
     dispose() {
       disposed = true;

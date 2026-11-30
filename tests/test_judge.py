@@ -130,6 +130,16 @@ class TestConfig:
         assert env["OPENROUTER_API_KEY"] == "file-key"
         assert "# comment" not in env
 
+    def test_proxy_switch_and_direct(self, tmp_path):
+        base = {"WORKBENCH_JUDGE_MODEL": "m", "WORKBENCH_JUDGE_PROXY": "http://127.0.0.1:1"}
+        assert judge.settings(base)["proxy"] == "http://127.0.0.1:1"
+        assert judge.settings({**base, "WORKBENCH_PROXY_ENABLED": "0"})["proxy"] == ""
+        assert judge.settings({**base, "WORKBENCH_JUDGE_PROXY": "direct"})["proxy"] == ""
+        f = tmp_path / ".env"
+        f.write_text("WORKBENCH_PROXY_ENABLED=0\n", encoding="utf-8")
+        # The file's switch wins over an older one in the environment.
+        assert judge.settings(judge.load_env({**base, "WORKBENCH_PROXY_ENABLED": "1"}, f))["proxy"] == ""
+
     def test_api_key_falls_back_to_openrouter(self):
         cfg = judge.settings({"WORKBENCH_JUDGE_MODEL": "m", "OPENROUTER_API_KEY": "or"})
         assert cfg["api_key"] == "or"

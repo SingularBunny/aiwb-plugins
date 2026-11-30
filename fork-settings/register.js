@@ -10,20 +10,26 @@
 //   openclaw gateway call aiwb-fork-settings.proxyProfile --params '{"revision":"<from proxy>","action":"add","name":"Office","url":"http://host:3128"}' --json
 //   openclaw gateway call aiwb-fork-settings.chatFiles --json
 //   openclaw gateway call aiwb-fork-settings.checkFolder --params '{"path":"~/Downloads"}' --json
+//   openclaw gateway call aiwb-fork-settings.proxyConsumer --params '{"revision":"<from proxy>","id":"claude-code","target":"direct"}' --json
 import { existsSync, readFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
-  BACKENDS, KIND_OF, ROUTES, baseValue, checkHosts, checkList, composeRules, createTransport, editableRules,
-  gatewaySupportsSiteProxies, installerProxyKeys, loadUndici, proxyOverview, proxyState, restartMode, revisionOf, routeFor, routesState,
+  BACKENDS, KIND_OF, MODELS, ROUTES, baseValue, checkHosts, checkList, composeRules, createTransport, editableRules,
+  gatewaySupportsModelProxy, gatewaySupportsSiteProxies, installerProxyKeys, loadUndici, proxyOverview, proxyState, restartMode, revisionOf, routeFor, routesState,
 } from "./proxy.js";
 import {
-  MAX_PROFILES, atomicWrite, findById, isProfileId, newProfileId, retarget, sameUrl, saveProfiles, syncInstallerEnv,
+  BACKENDS_VAR, CONSUMER_KEYS, PARKED_BACKENDS_VAR, RESTART_MARK, SWITCH_KEY, editEnv, flipClaude, flipJunie, junieOf,
+  junieThroughPool, junieThroughProxy, replaceText, savePins, setClaudeUrl,
+} from "./proxy-consumers.js";
+import {
+  MAX_PROFILES, atomicWrite, envFile, envKey, findById, isProfileId, newProfileId, retarget, ruleUses, sameUrl, saveProfiles, syncInstallerEnv,
   validateName, validateProxyUrl,
 } from "./proxy-profiles.js";
 import { CHAT_FILES, INSTALLER_CHAT_FILES_KEY, chatFilesOverview, checkFolder, folderProblems } from "./chat-files.js";
-import { changeSetting, effectiveSettings, summaryLine, validateSettingValue } from "./settings.js";
+import { changeSetting, effectiveSettings, redactProxyRules, summaryLine, validateSettingValue } from "./settings.js";
 
 export const PLUGIN_ID = "aiwb-fork-settings";
 export const TAB_ID = "proxy";
@@ -36,6 +42,7 @@ export const METHODS = {
   proxyCheck: `${PLUGIN_ID}.proxyCheck`,
   proxyUse: `${PLUGIN_ID}.proxyUse`,
   proxyProfile: `${PLUGIN_ID}.proxyProfile`,
+  proxyConsumer: `${PLUGIN_ID}.proxyConsumer`,
   chatFiles: `${PLUGIN_ID}.chatFiles`,
   checkFolder: `${PLUGIN_ID}.checkFolder`,
 };
@@ -51,7 +58,8 @@ const invalid = (message, code = "INVALID_REQUEST") => [false, undefined, { code
  * opts (tests): env, home, read, exists (file access for the Claude Code, installer and proxy list reads),
  * write(file, text, mode) for the proxy list and writeEnv(file, text) for .env (atomic renames by default),
  * makeTransport({ proxyUrl, proxyCa }) for the check, now, siteProxies (boolean: whether the Gateway's fork
- * routes a site through its own proxy URL; default: the fork feature `proxy-route-urls` of this process).
+ * routes a site through its own proxy URL; default: the fork feature `proxy-route-urls` of this process),
+ * modelProxy (the same for per-model proxies, `model-proxy`), writeSettings(file, text) for Claude Code's settings.json.
  */
 export function registerForkSettings(api, opts = {}) {
   const env = opts.env ?? process.env;
@@ -63,6 +71,8 @@ export function registerForkSettings(api, opts = {}) {
   const current = () => effectiveSettings({ env, configVars: configVars() });
   /** A site may use any listed proxy only when the fork routes it through that URL (an older fork drops such rules). */
   const siteProxies = () => (typeof opts.siteProxies === "boolean" ? opts.siteProxies : gatewaySupportsSiteProxies());
+  const modelProxy = () => (typeof opts.modelProxy === "boolean" ? opts.modelProxy : gatewaySupportsModelProxy());
+  const NO_MODEL_PROXY = "this Gateway's OpenClaw fork has no per-model proxies (fork feature model-proxy); update the fork to use them";
   api.logger?.info?.(summaryLine(current()));
 
   api.registerGatewayMethod(METHODS.effective, async ({ respond }) => {
@@ -107,6 +117,7 @@ export function registerForkSettings(api, opts = {}) {
   async function set(params) {
     const name = typeof params?.name === "string" ? params.name.trim() : "";
     const dryRun = params?.dryRun === true;
+    if (name === MODELS && !modelProxy()) return invalid(NO_MODEL_PROXY);
     if (params?.rules !== undefined) {
       const kind = KIND_OF[name];
       if (!kind) return invalid(`rules apply only to ${Object.keys(KIND_OF).join(" and ")}`);
@@ -132,6 +143,20 @@ export function registerForkSettings(api, opts = {}) {
       };
       const composed = composeRules(kind, params.rules, urls, { resolveProfile });
       if (composed.error) return invalid(`${name}: ${composed.error}`);
+      // While everything is switched off the CLI backend proxy is kept under its underscored name.
+      if (name === BACKENDS && (now.consumers.switchedOff || (configVars()[PARKED_BACKENDS_VAR] !== undefined && configVars()[BACKENDS] === undefined))) {
+        if (!dryRun) {
+          await mutate((draft) => {
+            draft.env ??= {};
+            draft.env.vars ??= {};
+            delete draft.env.vars[BACKENDS];
+            if (composed.raw) draft.env.vars[PARKED_BACKENDS_VAR] = composed.raw;
+            else delete draft.env.vars[PARKED_BACKENDS_VAR];
+          });
+        }
+        return [true, { name, path: `env.vars.${PARKED_BACKENDS_VAR}`, parked: true, restart: restartMode(now.config), ...(dryRun ? { dryRun: true } : {}),
+          ...(composed.raw ? { stored: redactProxyRules("backends", composed.raw) } : { unset: true }) }, undefined];
+      }
       if (!composed.raw) return withInstallerNote(await changeSetting({ name }, deps(), { dryRun }), name, dryRun);
       return withInstallerNote(await changeSetting({ name, value: composed.raw }, deps(), { dryRun }), name, dryRun, composed.raw);
     }
@@ -158,7 +183,7 @@ export function registerForkSettings(api, opts = {}) {
 
   api.registerGatewayMethod(METHODS.proxy, async ({ respond }) => {
     try {
-      respond(true, { generatedAt: Date.now(), fork: Boolean(forkPackage(env)), ...proxyOverview({ config: config(), env, configVars: configVars(), siteProxies: siteProxies(), ...files }) }, undefined);
+      respond(true, { generatedAt: Date.now(), fork: Boolean(forkPackage(env)), ...proxyOverview({ config: config(), env, configVars: configVars(), siteProxies: siteProxies(), modelProxy: modelProxy(), ...files }) }, undefined);
     } catch (error) {
       respond(false, undefined, { code: "UNAVAILABLE", message: String(error?.message || error) });
     }
@@ -214,6 +239,37 @@ export function registerForkSettings(api, opts = {}) {
     }
   }
 
+  const mutate = (change) => api.runtime.config.mutateConfigFile({ afterWrite: { mode: "auto" }, mutate: change });
+  const CONSUMER_NAMES = { "claude-code": "Claude Code", junie: "Junie", judge: "answer judge" };
+  const consumer = (now, id) => now.consumers.list.find((c) => c.id === id);
+  const errorText = (error) => String(error?.message || error).slice(0, 200);
+
+  /** Writes .env with the given edit; returns whether it changed. create: make the file when it is missing. */
+  function writeDotenv(now, values, renames, { dryRun, create = false }) {
+    const { text, error } = now.consumers.dotenv;
+    if (error) throw new Error(".env is not readable");
+    if (text === null && !create) return false;
+    const next = editEnv(text ?? "", values, renames);
+    if (next === (text ?? "")) return false;
+    if (!dryRun) replaceText(envFile({ env, home: files.home }), text, next, files, opts.writeEnv);
+    return true;
+  }
+
+  /** Writes Claude Code's settings.json through `change(text)`; returns whether it changed. */
+  function writeClaude(now, change, { dryRun }) {
+    const { text, error } = now.consumers.settings;
+    if (error) throw new Error(`${now.consumers.label} is not readable`);
+    let next;
+    try {
+      next = change(text);
+    } catch {
+      throw new Error(`${now.consumers.label} is not valid JSON; not changed`);
+    }
+    if (next === null || next === text) return false;
+    if (!dryRun) replaceText(now.consumers.file, text, next, files, opts.writeSettings);
+    return true;
+  }
+
   // ---- named proxies: on/off, the default proxy, add / rename / change address / remove -------------
 
   const conflict = () => invalid("the proxy settings changed since they were read; reload and try again", "CONFLICT");
@@ -222,40 +278,145 @@ export function registerForkSettings(api, opts = {}) {
   const usesOf = (now, p) => {
     const vars = now.configVars;
     const out = [];
-    for (const [kind, name] of [["backends", BACKENDS], ["routes", ROUTES]]) {
+    for (const [kind, name] of [["backends", BACKENDS], ["backends", PARKED_BACKENDS_VAR], ["routes", ROUTES]]) {
       for (const value of new Set([vars[name], env[name]].filter((v) => typeof v === "string"))) {
         const before = retarget(kind, value, p.url, "direct");
         if (before !== value) out.push(kind === "routes" ? "proxy routes" : "CLI backend proxy");
       }
     }
+    for (const u of [...ruleUses("models", now.modelsBase), ...ruleUses("models", env[MODELS])]) {
+      if (sameUrl(u.url, p.url)) out.push(`model ${u.key}`);
+    }
+    for (const c of now.consumers.list) if (c.id in CONSUMER_KEYS && !c.direct && sameUrl(c.url, p.url)) out.push(CONSUMER_NAMES[c.id]);
     return [...new Set(out)];
   };
 
   /**
-   * One config write for a proxy change: proxy.proxyUrl / proxy.enabled and URL targets of the rules in
-   * env.vars. edit: { url?: new default URL, enabled?: boolean, retarget?: [from, toRoutes, toBackends] }.
+   * One config write for a proxy change. edit: { url?: new default URL, enabled?: boolean, retarget?: [from,
+   * toRoutes, toOther], backends?: park|restore, junie?: (authored agent) => agent, mark?: restart marker }.
    */
   async function writeConfig(edit) {
-    await api.runtime.config.mutateConfigFile({ afterWrite: { mode: "auto" }, mutate: (draft) => {
+    let junieError;
+    await mutate((draft, context) => {
       if (edit.url !== undefined || edit.enabled !== undefined) draft.proxy ??= {};
       if (edit.url !== undefined) draft.proxy.proxyUrl = edit.url;
       if (edit.enabled !== undefined) draft.proxy.enabled = edit.enabled;
+      const vars = draft.env?.vars ?? {};
       if (edit.retarget) {
-        const [from, toRoutes, toBackends] = edit.retarget;
-        for (const [kind, name, to] of [["routes", ROUTES, toRoutes], ["backends", BACKENDS, toBackends]]) {
-          const value = draft.env?.vars?.[name];
-          if (typeof value === "string") {
-            const next = retarget(kind, value, from, to);
-            if (next !== value) draft.env.vars[name] = next;
+        const [from, toRoutes, toOther] = edit.retarget;
+        for (const [kind, name, to] of [["routes", ROUTES, toRoutes], ["backends", BACKENDS, toOther],
+          ["backends", PARKED_BACKENDS_VAR, toOther], ["models", MODELS, toOther]]) {
+          if (typeof vars[name] === "string") {
+            const next = retarget(kind, vars[name], from, to);
+            if (next !== vars[name]) vars[name] = next;
           }
         }
       }
-    } });
+      if (edit.backends) {
+        const [from, to] = edit.backends === "park" ? [BACKENDS, PARKED_BACKENDS_VAR] : [PARKED_BACKENDS_VAR, BACKENDS];
+        if (vars[from] !== undefined) {
+          vars[to] = vars[from];
+          delete vars[from];
+        }
+      }
+      if (edit.junie) {
+        // The authored command: it holds ${WORKBENCH_JUNIE_PROXY}, the draft may hold the URL itself.
+        const authored = junieOf(context?.snapshot?.parsed);
+        if (!authored) junieError = "Junie's command is not in openclaw.json itself (an include?); change it there";
+        else {
+          const next = edit.junie(authored);
+          if (next) draft.plugins.entries.acpx.config.agents.junie = next;
+        }
+      }
+      if (edit.mark) {
+        draft.env ??= {};
+        draft.env.vars ??= {};
+        draft.env.vars[RESTART_MARK] = new Date(opts.clock?.() ?? Date.now()).toISOString();
+      }
+    });
+    if (junieError) throw Object.assign(new Error(junieError), { junie: true });
   }
 
   const routesAfter = (now, from, to) => {
     const value = now.configVars[ROUTES];
     return typeof value === "string" ? retarget("routes", value, from, to) : value ?? "";
+  };
+
+  /**
+   * Switches every consumer (off: nothing is deleted; on: what off found), settings.json and .env before the
+   * config write, which restarts the Gateway. A consumer that fails does not stop the others: the answer lists
+   * every result. edit: the config edit to extend. Returns { results, restart }.
+   */
+  function switchFiles(now, on, edit, { dryRun }) {
+    const results = [];
+    let restart = false;
+    const step = (id, work) => {
+      try {
+        const changed = work();
+        results.push({ id, result: changed ? "changed" : "unchanged" });
+        return changed;
+      } catch (error) {
+        results.push({ id, result: "error", error: errorText(error) });
+        return false;
+      }
+    };
+    const inFile = consumer(now, "backends").inFile || envKey(now.consumers.dotenv.text ?? "", PARKED_BACKENDS_VAR) !== undefined;
+    const backendsState = consumer(now, "backends").state;
+    const renames = !inFile ? {} : on ? { [PARKED_BACKENDS_VAR]: BACKENDS_VAR } : backendsState === "on" ? { [BACKENDS_VAR]: PARKED_BACKENDS_VAR } : {};
+    step("installer", () => writeDotenv(now, { [SWITCH_KEY]: on ? null : "0" }, renames, { dryRun }));
+    if (Object.keys(renames).length && results.at(-1).result === "changed") restart = true;
+    if (consumer(now, "judge").state !== "none") results.push({ ...results[0], id: "judge" });
+    if (step("claude-code", () => writeClaude(now, (text) => {
+      if (text === null) return null;
+      if (!on) return flipClaude(text, false);
+      if (consumer(now, "claude-code").direct) return null;
+      const flipped = flipClaude(text, true);
+      const own = envKey(now.consumers.dotenv.text ?? "", CONSUMER_KEYS["claude-code"])?.trim();
+      return consumer(now, "claude-code").state === "none" && own && !validateProxyUrl(own).error ? setClaudeUrl(flipped, own) : flipped;
+    }, { dryRun }))) restart = true;
+    const claude = results.at(-1);
+    if (consumer(now, "claude-code").state === "unknown" && claude.result === "unchanged") Object.assign(claude, { result: "error", error: consumer(now, "claude-code").error });
+    const vars = now.configVars;
+    if (on ? vars[PARKED_BACKENDS_VAR] !== undefined && vars[BACKENDS] === undefined : backendsState === "on" && vars[BACKENDS] !== undefined) edit.backends = on ? "restore" : "park";
+    if (consumer(now, "backends").error && backendsState === "on" && !on) results.push({ id: "backends", result: "error", error: consumer(now, "backends").error });
+    else if (edit.backends || Object.keys(renames).length) results.push({ id: "backends", result: "changed" });
+    const junie = consumer(now, "junie");
+    if (junie && (on ? junie.state === "off" && !junie.direct : junie.state === "on")) {
+      edit.junie = (agent) => flipJunie(agent, on);
+      results.push({ id: "junie", result: "changed" });
+    }
+    if (consumer(now, "gateway").error && !on) results.push({ id: "gateway", result: "error", error: consumer(now, "gateway").error });
+    return { results, restart };
+  }
+
+  /** Claude Code, Junie and the judge move with a proxy address: those at `from` (pinned ones too when all). */
+  function moveConsumers(now, from, to, { all, dryRun }) {
+    const moved = now.consumers.list.filter((c) => c.id in CONSUMER_KEYS && !c.direct && sameUrl(c.url, from) && (all || !now.consumers.pins.includes(c.id)));
+    if (!moved.length) return { moved: [], errors: [], restart: false };
+    const errors = [];
+    const done = [];
+    const values = {};
+    for (const c of moved) if (sameUrl(envKey(now.consumers.dotenv.text ?? "", CONSUMER_KEYS[c.id])?.trim(), from)) values[CONSUMER_KEYS[c.id]] = to;
+    try {
+      writeDotenv(now, values, {}, { dryRun });
+    } catch (error) {
+      return { moved: [], errors: moved.map((c) => ({ id: c.id, result: "error", error: errorText(error) })), restart: false };
+    }
+    if (!dryRun) now.consumers.dotenv = { text: readDotenv() };
+    for (const c of moved) {
+      try {
+        if (c.id !== "claude-code" && !(CONSUMER_KEYS[c.id] in values)) throw new Error(`its address is not in ${CONSUMER_KEYS[c.id]} of .env; change it where it is set`);
+        if (c.id === "claude-code") writeClaude(now, (text) => setClaudeUrl(text, to, { off: c.state === "off" }), { dryRun });
+        done.push(c.id);
+      } catch (error) {
+        errors.push({ id: c.id, result: "error", error: errorText(error) });
+      }
+    }
+    return { moved: done, errors, restart: done.length > 0 };
+  }
+  const readDotenv = () => {
+    const file = envFile({ env, home: files.home });
+    return files.exists(file) ? String(files.read(file, "utf8")) : null;
   };
 
   async function use(params) {
@@ -264,7 +425,7 @@ export function registerForkSettings(api, opts = {}) {
     const dryRun = params?.dryRun === true;
     const hasEnabled = typeof params?.enabled === "boolean";
     const hasDefault = typeof params?.defaultId === "string" && params.defaultId !== "";
-    if (!hasEnabled && !hasDefault) return invalid("enabled (true or false) or defaultId is required");
+    if (!hasEnabled && !hasDefault && params?.restart !== true) return invalid("enabled (true or false), defaultId or restart is required");
     const target = hasDefault ? findById(now.registry, params.defaultId) : now.defaultProfile;
     if (hasDefault && !target) return invalid("no such proxy in the list (reload the page)");
     if (hasEnabled && params.enabled && !target) return invalid("add a proxy first: there is no proxy address to turn on");
@@ -277,29 +438,96 @@ export function registerForkSettings(api, opts = {}) {
       // Route rules that name the old default by URL would no longer match proxy.proxyUrl: make them `proxy`.
       if (oldUrl && !sameUrl(oldUrl, target.url)) edit.retarget = [oldUrl, "proxy", oldUrl];
     }
-    if (hasEnabled && (params.enabled ? now.config?.proxy?.enabled === false : now.config?.proxy?.enabled !== false)) {
+    if (hasEnabled && (params.enabled ? now.config?.proxy?.enabled === false : now.managed.info.configured && now.config?.proxy?.enabled !== false)) {
       edit.enabled = params.enabled;
       changed.push("proxy.enabled");
     }
     const restart = restartMode(now.config);
-    const answer = {
+    // Store every listed proxy first: the old default stays in the list after the switch.
+    if (!dryRun && now.registry.some((p) => !p.stored)) saveProfiles(materialized(now), { env, home: files.home, write: writeProfiles });
+    const syncWant = edit.url !== undefined
+      ? { url: edit.url, routes: edit.retarget ? routesAfter(now, oldUrl, "proxy") : now.configVars[ROUTES] ?? "", siteProxies: siteProxies() } : null;
+    let results = [];
+    let mark = params?.restart === true;
+    if (edit.url !== undefined && oldUrl && !sameUrl(oldUrl, edit.url)) {
+      const m = moveConsumers(now, oldUrl, edit.url, { all: false, dryRun });
+      results.push(...m.moved.map((id) => ({ id, result: "changed" })), ...m.errors);
+      mark ||= m.restart;
+      if (!dryRun && (m.moved.length || m.errors.length)) Object.assign(now, { consumers: state().consumers });
+    }
+    if (hasEnabled) {
+      const f = switchFiles(now, params.enabled, edit, { dryRun });
+      results = [...results.filter((r) => !f.results.some((x) => x.id === r.id)), ...f.results];
+      mark ||= f.restart;
+    }
+    if (changed.length) results.push({ id: "gateway", result: "changed" });
+    // proxy.* restarts the Gateway by itself; otherwise a marker does, when a value is only read at a process start.
+    edit.mark = mark && !changed.length;
+    const writesConfig = changed.length || edit.backends || edit.junie || edit.mark;
+    const answer = () => ({
       enabled: hasEnabled ? params.enabled : now.managed.info.enabled,
       defaultId: target?.id ?? null,
       changed,
-      restart: changed.length ? restart : "none",
+      consumers: results,
+      complete: !results.some((r) => r.result === "error"),
+      restart: changed.length || mark || edit.backends ? restart : "none",
       ...(dryRun ? { dryRun: true } : {}),
-    };
-    if (!changed.length) return [true, { ...answer, unchanged: true }, undefined];
-    const syncWant = edit.url !== undefined
-      ? { url: edit.url, routes: edit.retarget ? routesAfter(now, oldUrl, "proxy") : now.configVars[ROUTES] ?? "", siteProxies: siteProxies() } : null;
-    if (dryRun) {
-      return [true, { ...answer, ...(syncWant ? installerAnswer(syncInstallerEnv(syncWant, { env, ...files, dryRun: true })) : {}) }, undefined];
+    });
+    if (!writesConfig && results.every((r) => r.result === "unchanged")) return [true, { ...answer(), unchanged: true }, undefined];
+    if (dryRun) return [true, { ...answer(), ...(syncWant ? installerAnswer(syncInstallerEnv(syncWant, { env, ...files, dryRun: true })) : {}) }, undefined];
+    if (writesConfig) {
+      try {
+        await writeConfig(edit);
+      } catch (error) {
+        // The files are already switched: report what is not, so the page never shows off while something is on.
+        const ids = error?.junie ? ["junie"] : [...(changed.length ? ["gateway"] : []), ...(edit.backends ? ["backends"] : []), ...(edit.junie ? ["junie"] : [])];
+        if (!ids.length) throw error;
+        results = [...results.filter((r) => !ids.includes(r.id)), ...ids.map((id) => ({ id, result: "error", error: errorText(error) }))];
+      }
     }
-    // Store every listed proxy first: the old default stays in the list after the switch.
-    if (now.registry.some((p) => !p.stored)) saveProfiles(materialized(now), { env, home: files.home, write: writeProfiles });
-    await writeConfig(edit);
     const synced = syncWant ? syncInstallerEnv(syncWant, { env, ...files, writeEnv: opts.writeEnv }) : {};
-    return [true, { ...answer, ...installerAnswer(synced) }, undefined];
+    return [true, { ...answer(), ...installerAnswer(synced) }, undefined];
+  }
+
+  /** The proxy of one consumer (Claude Code, Junie, the judge): target default, direct, pool (Junie) or profile:<id>. */
+  async function pick(params) {
+    const now = state();
+    if (params?.revision !== now.revision) return conflict();
+    const dryRun = params?.dryRun === true;
+    const id = params?.id;
+    const c = Object.hasOwn(CONSUMER_KEYS, id ?? "") ? consumer(now, id) : null;
+    if (!c) return invalid("id must be claude-code, junie or judge (and be set up here)");
+    const t = String(params?.target ?? "");
+    const pid = /^profile:(.+)$/.exec(t)?.[1];
+    const p = t === "default" ? now.defaultProfile : pid ? findById(now.registry, pid) : null;
+    const pool = t === "pool" && id === "junie";
+    if (!p && t !== "direct" && !pool) return invalid(t === "default" ? "there is no default proxy" : "no such proxy in the list (reload the page)");
+    const wrapper = fileURLToPath(new URL("../proxy-pool/bin/junie-via-pool", import.meta.url));
+    if (pool && !(opts.exists ?? existsSync)(wrapper)) return invalid("the proxy pool plugin is not installed next to this one");
+    const bad = p ? validateProxyUrl(p.url).error : null;
+    if (bad) return invalid(bad);
+    const off = now.consumers.overall === "off" || now.consumers.switchedOff;
+    const value = p ? p.url : t === "direct" ? "direct" : null;
+    const edit = { mark: true };
+    if (id === "junie") {
+      edit.junie = (agent) => (pool ? junieThroughPool(agent, wrapper, { off }) : p ? junieThroughProxy(agent, { off }) : flipJunie(agent, false));
+      const probe = edit.junie(junieOf(now.config));
+      if (!probe) return invalid("Junie's command has a shape this page does not know; change it in openclaw.json");
+    }
+    const name = CONSUMER_NAMES[id];
+    const answer = { id, target: t, name, restart: restartMode(now.config), off, ...(dryRun ? { dryRun: true } : {}) };
+    // The file a process reads first, then its installer key, then the config write that restarts the Gateway.
+    if (id === "claude-code") {
+      writeClaude(now, (text) => (p ? setClaudeUrl(text ?? "{}\n", p.url, { off }) : text === null ? null : flipClaude(text, false)), { dryRun });
+    }
+    writeDotenv(now, { [CONSUMER_KEYS[id]]: value }, {}, { dryRun, create: true });
+    if (dryRun) return [true, answer, undefined];
+    if (now.registry.some((x) => !x.stored)) saveProfiles(materialized(now), { env, home: files.home, write: writeProfiles });
+    savePins([...now.consumers.pins.filter((x) => x !== id), ...(pid ? [id] : [])], { env, home: files.home, write: writeProfiles });
+    // ${WORKBENCH_JUNIE_PROXY} in the command must resolve in this process too (after the restart it comes from .env).
+    if (id === "junie" && p) env[CONSUMER_KEYS.junie] = p.url;
+    await writeConfig(edit);
+    return [true, answer, undefined];
   }
 
   async function profile(params) {
@@ -358,8 +586,16 @@ export function registerForkSettings(api, opts = {}) {
     if (dryRun) {
       return [true, { ...answer, ...(syncWant ? installerAnswer(syncInstallerEnv(syncWant, { env, ...files, dryRun: true })) : {}) }, undefined];
     }
-    // The config first: if it fails, the list still holds the old address in use.
-    if (urlChanged) await writeConfig(edit);
+    // Consumers first (settings.json and .env are read at the restart), then the config: if it fails, the list
+    // still holds the old address in use.
+    if (urlChanged) {
+      const m = moveConsumers(now, p.url, url.url, { all: true, dryRun });
+      answer.consumers = [...m.moved.map((id) => ({ id, result: "changed" })), ...m.errors];
+      edit.mark = m.restart && edit.url === undefined;
+      if (m.restart) answer.restart = restartMode(now.config);
+      if (m.moved.includes("junie")) env[CONSUMER_KEYS.junie] = url.url;
+      await writeConfig(edit);
+    }
     saveProfiles(list.map((q, i) => (now.registry[i] === p ? { ...q, name: name.name, url: url.url } : q)), { env, home: files.home, write: writeProfiles });
     const synced = syncWant ? syncInstallerEnv(syncWant, { env, ...files, writeEnv: opts.writeEnv }) : {};
     return [true, { ...answer, ...installerAnswer(synced) }, undefined];
@@ -373,6 +609,7 @@ export function registerForkSettings(api, opts = {}) {
     }
   };
   api.registerGatewayMethod(METHODS.proxyUse, guarded(use), { scope: "operator.admin" });
+  api.registerGatewayMethod(METHODS.proxyConsumer, guarded(pick), { scope: "operator.admin" });
   api.registerGatewayMethod(METHODS.proxyProfile, guarded(profile), { scope: "operator.admin" });
 
   // One check at a time: a second one waits for the first (bounded outbound load).

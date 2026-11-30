@@ -117,7 +117,7 @@ test("proxy page: route editing round-trip keeps URL targets server side and val
   assert.equal(uiNormalizeHost("a b"), null);
 });
 
-test("proxy page: the overview shows no proxy URL, and Claude Code and installer keys only as booleans", async () => {
+test("proxy page: the overview shows no proxy URL, and Claude Code and installer keys only as states and booleans", async () => {
   // claude-cli follows its own API host, so a route for anthropic.com covers it.
   const settingsFile = path.join("/home/test", ".claude", "settings.json");
   const envFile = path.join("/home/test", ".openclaw", ".env");
@@ -149,8 +149,8 @@ test("proxy page: the overview shows no proxy URL, and Claude Code and installer
     "claude-cli": ["inherit", "route"], "google-gemini-cli": ["url", "explicit"], "codex-cli": ["direct", "route"], codex: ["direct", "route"],
   });
   // Claude Code's HTTPS_PROXY is matched against the listed proxies server side: only the id comes back.
-  assert.deepEqual(payload.claudeCode, { file: "~/.claude/settings.json", found: true, keys: { HTTPS_PROXY: true, HTTP_PROXY: false, NO_PROXY: true },
-    profileId: payload.proxies.defaultId });
+  assert.deepEqual(payload.consumers.list.find((c) => c.id === "claude-code"),
+    { id: "claude-code", state: "on", choice: "default", pickable: true, profileId: payload.proxies.defaultId, file: "~/.claude/settings.json" });
   // Proxies in use are listed: the managed one (default) and the backend's own; no URL, only scheme://host:port.
   assert.deepEqual(payload.proxies.list.map((p) => [p.name, p.address, p.credentials, p.stored, p.default, p.usedBy]), [
     ["Default", "http://127.0.0.1:3128", true, false, true, ["default", "claude-code"]],
@@ -160,7 +160,8 @@ test("proxy page: the overview shows no proxy URL, and Claude Code and installer
   assert.equal(payload.proxies.enabled, true);
   assert.equal(payload.proxies.restart, "automatic");
   assert.equal(payload.proxies.pendingRestart, false);
-  assert.deepEqual(payload.installer.keys, { WORKBENCH_PROXY_URL: true, WORKBENCH_PROXY_HOSTS: false, WORKBENCH_PROXY_ROUTES: false, WORKBENCH_CLAUDE_CODE_PROXY: false });
+  assert.deepEqual(payload.installer.keys, { WORKBENCH_PROXY_URL: true, WORKBENCH_PROXY_HOSTS: false, WORKBENCH_PROXY_ROUTES: false,
+    WORKBENCH_CLAUDE_CODE_PROXY: false, WORKBENCH_JUNIE_PROXY: false, WORKBENCH_JUDGE_PROXY: false });
   assert.equal(payload.installer.rewritesRoutes, true);
   assert.deepEqual(payload.checkDefaults, DEFAULT_CHECK_HOSTS);
 });
