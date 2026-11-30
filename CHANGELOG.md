@@ -8,6 +8,11 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- `aiwb-memory` 0.3.1: the offer to save a lasting result is a short checklist for the last line of the reply, so smaller
+  models follow it too.
+
 ### Added
 
 - `aiwb-memory` 0.3.0: an agent with a knowledge base offers to save a lasting result (research, a cause found, a
