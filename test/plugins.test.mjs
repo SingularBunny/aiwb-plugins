@@ -25,6 +25,7 @@ test("knowledge base: an agent gets the folders for everyone plus its own, and m
   const garden = knowledgeContext(knowledge, "garden");
   assert.ok(garden.includes("Knowledge base folders: /k/vault, /k/garden."));
   assert.ok(garden.includes("memory_search") && garden.includes("save new notes") && garden.includes("wait") && garden.includes("never with shell commands"));
+  assert.ok(garden.includes("Offer it yourself") && garden.includes("Offer each result once") && garden.includes("scheduled runs"));
   assert.ok(knowledgeContext(knowledge, "orchard").includes("folders: /k/vault."));
   assert.equal(knowledgeContext({ garden: ["/k/garden"] }, "orchard"), null);
   assert.equal(knowledgeContext(undefined, "garden"), null);

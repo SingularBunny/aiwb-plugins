@@ -10,6 +10,9 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ### Added
 
+- `aiwb-memory` 0.3.0: an agent with a knowledge base offers to save a lasting result (research, a cause found, a
+  decision, working instructions) at the end of the reply, naming the notes, instead of waiting to be asked. Nothing
+  is written before the user's yes and the approval card.
 - `aiwb-fork-settings` 0.8.0: on a Gateway with the fork feature `acp-model-proxy` the Proxy page's Models section also
   lists the models of ACP agents (Junie) under `acp:<agent>`, each with its own proxy profile. A model without one
   uses the agent's proxy under Consumers. The first rule of an agent reaches a chat whose agent process already runs
