@@ -34,6 +34,26 @@ test("knowledge base: an agent gets the folders for everyone plus its own, and m
   assert.ok(!garden.includes("text copies"));
 });
 
+test("knowledge base: a user's turn carries the offer reminder at the end of the message, scheduled turns and agents without folders do not", async () => {
+  const { promptAddition } = await import("../shared-memory/context.js");
+  const config = { knowledge: { garden: ["/k/garden"] } };
+  for (const trigger of ["user", undefined]) {
+    const turn = promptAddition(config, { agentId: "garden", trigger });
+    assert.match(turn.appendContext, /^<knowledge-base-reminder>.*one question.*that no covers only that result.*<\/knowledge-base-reminder>$/s);
+    assert.ok(turn.appendSystemContext.includes("Knowledge base folders: /k/garden."));
+    assert.ok(!turn.appendSystemContext.includes("knowledge-base-reminder"));
+  }
+  for (const trigger of ["cron", "heartbeat"]) {
+    const turn = promptAddition(config, { agentId: "garden", trigger });
+    assert.equal(turn.appendContext, undefined);
+    assert.ok(turn.appendSystemContext.includes("Knowledge base folders"));
+  }
+  assert.equal(promptAddition(config, { agentId: "orchard", trigger: "user" }), undefined);
+  const memoryOnly = promptAddition({ dir: "/nowhere" }, { agentId: "orchard", trigger: "user" });
+  assert.ok(memoryOnly.appendSystemContext.includes("# Shared memory"));
+  assert.equal(memoryOnly.appendContext, undefined);
+});
+
 test("knowledge base: a write inside the folders asks first, with once, always and deny; outside it does not", async () => {
   const { mkdtempSync, writeFileSync, mkdirSync } = await import("node:fs");
   const os = await import("node:os");

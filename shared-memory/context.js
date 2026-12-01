@@ -79,3 +79,18 @@ export const EXEC_NOTICE_RULE = [
   "If its result is already covered in your reply above and adds nothing new, reply with exactly NO_REPLY, with no explanation.",
   "Reply with substance only if the command failed, the result is new or changes what you said, or the user is still waiting for it.",
 ];
+
+// In a long prompt smaller models skip the checklist above, so the same question is repeated at the end of the user's message.
+const KNOWLEDGE_REMINDER = "<knowledge-base-reminder>If this turn ends with a lasting result (research, comparison, cause, " +
+  "decision, working instructions) that the knowledge base lacks, end the reply with one question offering the note by name. " +
+  "If the user declined a note earlier, that no covers only that result: do not offer it again, but do offer a new one. " +
+  "Otherwise ignore this and do not mention it.</knowledge-base-reminder>";
+
+/** before_prompt_build result for one turn; undefined when there is nothing to add. Scheduled turns get no reminder. */
+export function promptAddition({ dir, knowledge, knowledgeText }, { agentId, trigger } = {}) {
+  const base = knowledgeContext(knowledge, agentId, knowledgeText);
+  const text = [dir ? sharedMemoryContext(dir) : null, base].filter(Boolean).join("\n\n");
+  if (!text) return undefined;
+  const remind = base && (!trigger || trigger === "user");
+  return { appendSystemContext: text, ...(remind ? { appendContext: KNOWLEDGE_REMINDER } : {}) };
+}

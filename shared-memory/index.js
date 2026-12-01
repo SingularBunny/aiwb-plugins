@@ -15,7 +15,7 @@ import path from "node:path";
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 
-import { knowledgeContext, sharedMemoryContext } from "./context.js";
+import { promptAddition } from "./context.js";
 import { knowledgeApproval } from "./knowledge-guard.js";
 
 export default definePluginEntry({
@@ -32,10 +32,8 @@ export default definePluginEntry({
       return;
     }
     // Files are read on every turn: shared memory edits take effect immediately, without reloading the plugin.
-    api.on("before_prompt_build", (_event, ctx) => {
-      const text = [shared ? sharedMemoryContext(dir) : null, knowledgeContext(knowledge, ctx?.agentId, api.pluginConfig?.knowledgeText)].filter(Boolean).join("\n\n");
-      return text ? { appendSystemContext: text } : undefined;
-    });
+    api.on("before_prompt_build", (_event, ctx) =>
+      promptAddition({ dir: shared ? dir : undefined, knowledge, knowledgeText: api.pluginConfig?.knowledgeText }, ctx));
     if (!knowledge) return;
     // Every file write inside the agent's knowledge folders waits for the user's approval in the chat; "allow always"
     // stops asking for that chat until the Gateway restarts.

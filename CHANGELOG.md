@@ -10,6 +10,8 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ### Changed
 
+- `aiwb-memory` 0.3.2: a short reminder of that offer goes at the end of the user's message for agents with a knowledge base
+  (not in scheduled turns), so smaller models follow it in long prompts.
 - `aiwb-memory` 0.3.1: the offer to save a lasting result is a short checklist for the last line of the reply, so smaller
   models follow it too.
 
