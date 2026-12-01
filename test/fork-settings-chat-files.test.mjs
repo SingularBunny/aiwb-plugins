@@ -148,6 +148,20 @@ test("chat files page helpers: folder text, the value to save and the draft", ()
   assert.deepEqual(draftFromOverview(null), { "*": [] });
 });
 
+test("hold on a usage limit: off by default, switched on the page only by a fork that has it", async (t) => {
+  const { env } = sandbox(t);
+  const features = new Set(["limit-continue"]);
+  assert.equal(chatFilesOverview({ env, features: new Set() }).hold, undefined);
+  assert.deepEqual(chatFilesOverview({ env, features }).hold, { name: "OPENCLAW_LIMIT_CONTINUE", on: false, source: "default" });
+  const set = { ...env, OPENCLAW_LIMIT_CONTINUE: "1" };
+  assert.deepEqual(chatFilesOverview({ env: set, configVars: { OPENCLAW_LIMIT_CONTINUE: "1" }, features }).hold,
+    { name: "OPENCLAW_LIMIT_CONTINUE", on: true, source: "env.vars" });
+  const { call, state } = fakeApi({ env });
+  assert.equal((await call(METHODS.set, { name: "OPENCLAW_LIMIT_CONTINUE", value: true })).ok, true);
+  assert.equal(state.config.env.vars.OPENCLAW_LIMIT_CONTINUE, "1");
+  assert.equal((await call(METHODS.unset, { name: "OPENCLAW_LIMIT_CONTINUE" })).ok, true);
+});
+
 test("chat upload limit: no limit by default, whole megabytes, shown on the page only by a fork that has it", async (t) => {
   const { env } = sandbox(t);
   const features = new Set(["chat-upload"]);

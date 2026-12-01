@@ -12,6 +12,7 @@ import { ALL_AGENTS, PATH_LIST_SEPARATOR, effectiveSettings, parseFolderRules, p
 
 export const CHAT_FILES = "OPENCLAW_ASSISTANT_MEDIA_ROOTS";
 export const CHAT_UPLOAD = "OPENCLAW_CHAT_UPLOAD_MAX_MB";
+export const LIMIT_CONTINUE = "OPENCLAW_LIMIT_CONTINUE";
 /** Fork feature: a chat streams a file of any size to the Gateway's disk. */
 export const CHAT_UPLOAD_FEATURE = "chat-upload";
 /** Installer key of <state>/.env that writes the setting on each install. */
@@ -123,6 +124,13 @@ const checkedScopes = (raw, deps) => {
   return { checked, badScopes: problems.filter((p) => !p.entry).map((p) => p.scope) };
 };
 
+/** The usage-limit hold for the page; undefined on a Gateway whose fork does not have it. */
+function holdOverview({ env, configVars, features = globalThis[Symbol.for("openclaw.fork.features")] }) {
+  if (typeof features?.has !== "function" || !features.has("limit-continue")) return undefined;
+  const row = effectiveSettings({ env, configVars }).find((r) => r.name === LIMIT_CONTINUE);
+  return { name: LIMIT_CONTINUE, on: row.value, source: row.source, ...(row.configured !== undefined ? { overriddenByEnvironment: true } : {}) };
+}
+
 /** The upload limit for the page; undefined on a Gateway whose fork has no chat uploads. */
 function uploadOverview({ env, configVars, features = globalThis[Symbol.for("openclaw.fork.features")] }) {
   if (typeof features?.has !== "function" || !features.has(CHAT_UPLOAD_FEATURE)) return undefined;
@@ -148,9 +156,11 @@ export function chatFilesOverview(deps = {}) {
   const listed = new Set((checked[ALL_AGENTS] || []).map((e) => e.realPath).filter(Boolean));
   const suggestions = SUGGESTED_FOLDERS.map((e) => checkFolder(e, deps)).filter((c) => c.ok && !listed.has(c.realPath)).map((c) => c.entry);
   const upload = uploadOverview({ env, configVars, features: deps.features });
+  const hold = holdOverview({ env, configVars, features: deps.features });
   return {
     name: CHAT_FILES,
     ...(upload ? { upload } : {}),
+    ...(hold ? { hold } : {}),
     separator: PATH_LIST_SEPARATOR,
     stored,
     scopes: { [ALL_AGENTS]: checked[ALL_AGENTS] || [], ...Object.fromEntries(Object.entries(checked).filter(([k]) => k !== ALL_AGENTS)) },

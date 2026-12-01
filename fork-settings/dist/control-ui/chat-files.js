@@ -185,6 +185,36 @@ export function mountChatFilesPage(container, context) {
     await refresh();
   }
 
+  async function saveHold(on) {
+    if (!canAdmin() || saving) return;
+    error = "";
+    notice = "";
+    saving = true;
+    render();
+    try {
+      const { name } = data.hold;
+      await host.request(on ? METHODS.set : METHODS.unset, { name, ...(on ? { value: true } : {}) });
+      notice = on ? "Saved: chats go on by themselves after the reset." : "Saved: chats wait for you after the reset.";
+    } catch (failure) {
+      error = `Not saved: ${failure?.message || failure}`;
+    } finally {
+      saving = false;
+    }
+    await refresh();
+  }
+
+  function holdSection() {
+    const hold = data?.hold;
+    if (!hold) return null;
+    return el("section", { class: "aiwb-proxy__section" },
+      el("div", { class: "aiwb-proxy__section-head" }, el("h2", {}, "Usage limit"), badge(hold.on ? "ok" : "muted", hold.on ? "on" : "off"),
+        el("span", { class: "aiwb-proxy__hint" }, el("code", {}, hold.name), ` · from ${hold.source}`)),
+      hint("Near the end of a 5-hour usage window running chats are asked to stop on an intermediate result. Switched on, a stopped or cut-off chat goes on by itself a minute after the reset; a new message or Stop in the chat cancels that."),
+      hold.overriddenByEnvironment ? message("warn", "The process environment or ~/.openclaw/.env holds a different value, which wins over env.vars.") : null,
+      canAdmin() ? el("button", { type: "button", class: "btn btn--sm", disabled: saving, onclick: () => { void saveHold(!hold.on); } },
+        hold.on ? "Turn off" : "Continue chats after the reset") : null);
+  }
+
   function uploadSection() {
     const upload = data?.upload;
     if (!upload) return null;
@@ -299,7 +329,7 @@ export function mountChatFilesPage(container, context) {
 
   function render() {
     if (disposed) return;
-    const parts = [header(), ...messages(), !data && !error ? hint("Loading…") : null, allSection(), agentSection(), effectiveSection(), uploadSection()];
+    const parts = [header(), ...messages(), !data && !error ? hint("Loading…") : null, allSection(), agentSection(), effectiveSection(), uploadSection(), holdSection()];
     page.replaceChildren(...parts.flat().filter(Boolean));
   }
 
