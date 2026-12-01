@@ -207,7 +207,7 @@ export function mountChatFilesPage(container, context) {
     const hold = data?.hold;
     if (!hold) return null;
     return el("section", { class: "aiwb-proxy__section" },
-      el("div", { class: "aiwb-proxy__section-head" }, el("h2", {}, "Usage limit"), badge(hold.on ? "ok" : "muted", hold.on ? "on" : "off"),
+      el("div", { class: "aiwb-proxy__section-head" }, el("h2", {}, "Usage limit"), badge(hold.on ? "on" : "off", hold.on ? "ok" : "muted"),
         el("span", { class: "aiwb-proxy__hint" }, el("code", {}, hold.name), ` · from ${hold.source}`)),
       hint("Near the end of a 5-hour usage window running chats are asked to stop on an intermediate result. Switched on, a stopped or cut-off chat goes on by itself a minute after the reset; a new message or Stop in the chat cancels that."),
       hold.overriddenByEnvironment ? message("warn", "The process environment or ~/.openclaw/.env holds a different value, which wins over env.vars.") : null,
