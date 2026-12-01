@@ -35,6 +35,12 @@ export function draftFromOverview(data) {
   return out;
 }
 
+/** Megabytes typed into the upload limit: "" and 0 mean no limit (0); null when it is not a whole number. */
+export function uploadLimit(raw) {
+  const text = String(raw ?? "").trim();
+  return text === "" ? 0 : /^\d+$/.test(text) ? Number(text) : null;
+}
+
 const STATUS_TONE = { ok: "ok", missing: "warn", "not-dir": "warn" };
 
 export function mountChatFilesPage(container, context) {
@@ -154,6 +160,47 @@ export function mountChatFilesPage(container, context) {
     await refresh();
   }
 
+  async function saveUpload() {
+    const value = uploadLimit(inputs.upload ?? data.upload.maxMb);
+    if (!canAdmin() || saving) return;
+    error = "";
+    notice = "";
+    if (value === null) {
+      error = "Not saved: the limit is a whole number of megabytes, or empty for no limit.";
+      render();
+      return;
+    }
+    saving = true;
+    render();
+    try {
+      const name = data.upload.name;
+      const done = await host.request(value ? METHODS.set : METHODS.unset, { name, ...(value ? { value } : {}) });
+      notice = `Saved: ${done.unset ? "no upload limit" : `${name}=${done.stored}`}.`;
+      delete inputs.upload;
+    } catch (failure) {
+      error = `Not saved: ${failure?.message || failure}`;
+    } finally {
+      saving = false;
+    }
+    await refresh();
+  }
+
+  function uploadSection() {
+    const upload = data?.upload;
+    if (!upload) return null;
+    const shown = inputs.upload ?? (upload.maxMb ? String(upload.maxMb) : "");
+    const input = el("input", { type: "text", inputmode: "numeric", class: "aiwb-proxy__input", value: shown, placeholder: "no limit",
+      "aria-label": "Largest uploaded file, MB", disabled: !canAdmin(), oninput: (event) => { inputs.upload = event.target.value; } });
+    return el("section", { class: "aiwb-proxy__section" },
+      el("div", { class: "aiwb-proxy__section-head" }, el("h2", {}, "Uploads"), el("span", { class: "aiwb-proxy__hint" }, el("code", {}, upload.name), ` · from ${upload.source}`)),
+      hint("A file too large for a chat message is streamed to the Gateway's disk and the model gets its path. Largest such file, in MB; empty means no limit but the free disk space (1 GB stays reserved)."),
+      upload.overriddenByEnvironment ? message("warn", "The process environment or ~/.openclaw/.env holds a different value, which wins over env.vars.") : null,
+      el("form", { class: "aiwb-proxy__add", onsubmit: (event) => { event.preventDefault(); void saveUpload(); } }, input,
+        canAdmin() ? el("button", { type: "submit", class: "btn btn--sm", disabled: saving }, "Save") : null,
+        canAdmin() && upload.source !== "default" ? el("button", { type: "button", class: "btn btn--sm", disabled: saving,
+          onclick: () => { inputs.upload = ""; void saveUpload(); } }, "No limit") : null));
+  }
+
   function header() {
     const updated = data ? `Updated ${clock.format(new Date(data.generatedAt))}` : "";
     return el("header", { class: "aiwb-proxy__header" },
@@ -252,7 +299,7 @@ export function mountChatFilesPage(container, context) {
 
   function render() {
     if (disposed) return;
-    const parts = [header(), ...messages(), !data && !error ? hint("Loading…") : null, allSection(), agentSection(), effectiveSection()];
+    const parts = [header(), ...messages(), !data && !error ? hint("Loading…") : null, allSection(), agentSection(), effectiveSection(), uploadSection()];
     page.replaceChildren(...parts.flat().filter(Boolean));
   }
 

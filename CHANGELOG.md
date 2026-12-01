@@ -18,6 +18,8 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ### Added
 
+- `aiwb-fork-settings` 0.9.0: on a Gateway with the fork feature `chat-upload` the Chat files page has the largest file a chat may
+  upload to the Gateway's disk (`OPENCLAW_CHAT_UPLOAD_MAX_MB`, no limit by default).
 - `aiwb-memory` 0.3.0: an agent with a knowledge base offers to save a lasting result (research, a cause found, a
   decision, working instructions) at the end of the reply, naming the notes, instead of waiting to be asked. Nothing
   is written before the user's yes and the approval card.

@@ -4,10 +4,10 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import os from "node:os";
 import path from "node:path";
 
-import { CHAT_FILES, chatFilesOverview, checkFolder, configuredAgents, folderProblems } from "../fork-settings/chat-files.js";
+import { CHAT_FILES, CHAT_UPLOAD, chatFilesOverview, checkFolder, configuredAgents, folderProblems } from "../fork-settings/chat-files.js";
 import { CHAT_FILES_TAB_ID, METHODS, TAB_ID, registerForkSettings } from "../fork-settings/register.js";
 import { effectiveSettings, parseFolderRules, validateSettingValue } from "../fork-settings/settings.js";
-import { draftFromOverview, normalizeFolder, previewFolders } from "../fork-settings/dist/control-ui/chat-files.js";
+import { draftFromOverview, normalizeFolder, previewFolders, uploadLimit } from "../fork-settings/dist/control-ui/chat-files.js";
 
 /** A temporary home with Desktop, Downloads, a file and a folder outside it. */
 function sandbox(t) {
@@ -146,4 +146,27 @@ test("chat files page helpers: folder text, the value to save and the draft", ()
   assert.deepEqual(draftFromOverview({ scopes: { "*": [{ entry: "~/Desktop" }], work: [{ entry: "/srv/x" }] } }),
     { "*": ["~/Desktop"], work: ["/srv/x"] });
   assert.deepEqual(draftFromOverview(null), { "*": [] });
+});
+
+test("chat upload limit: no limit by default, whole megabytes, shown on the page only by a fork that has it", async (t) => {
+  const { env } = sandbox(t);
+  const features = new Set(["chat-upload"]);
+  assert.equal(chatFilesOverview({ env, features: new Set() }).upload, undefined);
+  assert.deepEqual(chatFilesOverview({ env, features }).upload, { name: CHAT_UPLOAD, maxMb: 0, source: "default" });
+  const set = { ...env, [CHAT_UPLOAD]: "2048" };
+  assert.deepEqual(chatFilesOverview({ env: set, configVars: { [CHAT_UPLOAD]: "2048" }, features }).upload,
+    { name: CHAT_UPLOAD, maxMb: 2048, source: "env.vars" });
+  assert.equal(chatFilesOverview({ env: set, configVars: { [CHAT_UPLOAD]: "10" }, features }).upload.overriddenByEnvironment, true);
+  assert.deepEqual(validateSettingValue(CHAT_UPLOAD, 2048), { ok: true, raw: "2048" });
+  assert.deepEqual(validateSettingValue(CHAT_UPLOAD, 0), { ok: true, raw: "0" });
+  const zero = effectiveSettings({ env: { [CHAT_UPLOAD]: "0" } }).find((r) => r.name === CHAT_UPLOAD);
+  assert.deepEqual([zero.value, zero.invalid], [0, undefined]);
+  for (const bad of [-1, 1.5, "many"]) assert.equal(validateSettingValue(CHAT_UPLOAD, bad).ok, false, String(bad));
+  const { call, state } = fakeApi({ env });
+  assert.equal((await call(METHODS.set, { name: CHAT_UPLOAD, value: 500 })).ok, true);
+  assert.equal(state.config.env.vars[CHAT_UPLOAD], "500");
+  assert.equal((await call(METHODS.unset, { name: CHAT_UPLOAD })).ok, true);
+  assert.equal(state.config.env.vars[CHAT_UPLOAD], undefined);
+  // The field: empty or 0 means no limit, anything but a whole number is refused.
+  assert.deepEqual(["", " 0 ", "2048", "1.5", "-3", "x"].map(uploadLimit), [0, 0, 2048, null, null, null]);
 });

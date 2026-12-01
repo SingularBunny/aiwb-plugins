@@ -64,6 +64,7 @@ is `operator.admin` and beyond what a grant can reach.
 | `OPENCLAW_PROXY_ROUTES` | routes | upstream (all through the proxy) | `<host>,<host>=<proxy\|direct\|URL>;*=<proxy\|direct\|URL>` |
 | `OPENCLAW_CLI_BACKEND_PROXY` | backends | route of the backend's API host | `<backend id>=<proxy\|direct\|URL>;…` |
 | `OPENCLAW_MODEL_PROXY` | models | CLI backend and site rules | `<provider>/<model>=<proxy\|direct\|URL>;<provider>/*=…` (fork feature `model-proxy`) |
+| `OPENCLAW_CHAT_UPLOAD_MAX_MB` | int, MB | 0 (no limit) | 0..1048576, also on the Chat files page (fork feature `chat-upload`) |
 | `OPENCLAW_ASSISTANT_MEDIA_ROOTS` | folders | none (upstream) | `*=<folder>:<folder>;<agent id>=<folder>` or `{"*": [...], "<agent id>": [...]}`; not `/` or the home folder |
 
 `OPENCLAW_RESTART_AGENT_RUN_WAIT_MS` decides how long a Gateway restart required by a config change

@@ -8,9 +8,12 @@ import os from "node:os";
 import path from "node:path";
 
 import { baseValue, readInstallerKeys } from "./proxy.js";
-import { ALL_AGENTS, PATH_LIST_SEPARATOR, parseFolderRules, pathEntryProblem } from "./settings.js";
+import { ALL_AGENTS, PATH_LIST_SEPARATOR, effectiveSettings, parseFolderRules, pathEntryProblem } from "./settings.js";
 
 export const CHAT_FILES = "OPENCLAW_ASSISTANT_MEDIA_ROOTS";
+export const CHAT_UPLOAD = "OPENCLAW_CHAT_UPLOAD_MAX_MB";
+/** Fork feature: a chat streams a file of any size to the Gateway's disk. */
+export const CHAT_UPLOAD_FEATURE = "chat-upload";
 /** Installer key of <state>/.env that writes the setting on each install. */
 export const INSTALLER_CHAT_FILES_KEY = "WORKBENCH_CHAT_FILE_FOLDERS";
 /** Folders offered on the page when they exist and are not listed yet. */
@@ -120,7 +123,14 @@ const checkedScopes = (raw, deps) => {
   return { checked, badScopes: problems.filter((p) => !p.entry).map((p) => p.scope) };
 };
 
-/** Everything the Chat files page shows. deps: { config, env, configVars, home, read, exists, fs }. */
+/** The upload limit for the page; undefined on a Gateway whose fork has no chat uploads. */
+function uploadOverview({ env, configVars, features = globalThis[Symbol.for("openclaw.fork.features")] }) {
+  if (typeof features?.has !== "function" || !features.has(CHAT_UPLOAD_FEATURE)) return undefined;
+  const row = effectiveSettings({ env, configVars }).find((r) => r.name === CHAT_UPLOAD);
+  return { name: CHAT_UPLOAD, maxMb: row.value, source: row.source, ...(row.configured !== undefined ? { overriddenByEnvironment: true } : {}) };
+}
+
+/** Everything the Chat files page shows. deps: { config, env, configVars, home, read, exists, fs, features }. */
 export function chatFilesOverview(deps = {}) {
   const env = deps.env ?? process.env;
   const configVars = deps.configVars ?? {};
@@ -137,8 +147,10 @@ export function chatFilesOverview(deps = {}) {
   const installer = readInstallerKeys([INSTALLER_CHAT_FILES_KEY], deps);
   const listed = new Set((checked[ALL_AGENTS] || []).map((e) => e.realPath).filter(Boolean));
   const suggestions = SUGGESTED_FOLDERS.map((e) => checkFolder(e, deps)).filter((c) => c.ok && !listed.has(c.realPath)).map((c) => c.entry);
+  const upload = uploadOverview({ env, configVars, features: deps.features });
   return {
     name: CHAT_FILES,
+    ...(upload ? { upload } : {}),
     separator: PATH_LIST_SEPARATOR,
     stored,
     scopes: { [ALL_AGENTS]: checked[ALL_AGENTS] || [], ...Object.fromEntries(Object.entries(checked).filter(([k]) => k !== ALL_AGENTS)) },

@@ -3,7 +3,7 @@
 // (FORK.md and docs/help/environment.md in the fork list them; the readers are named in `where`).
 //
 // kind:
-//   int    — the fork takes a safe integer above zero, otherwise the default; min/max are the range
+//   int    — the fork takes a safe integer above zero (0 too where min is 0), otherwise the default; min/max are the range
 //            `set` accepts (a sane range, not a fork limit), unit is what the number counts.
 //   flag   — default off: the fork takes 1/true/yes (any case) as on, anything else as off.
 //            default on (onUnless): the fork turns it off only on the listed values.
@@ -64,6 +64,9 @@ export const FORK_SETTINGS = [
   { name: "OPENCLAW_ASSISTANT_MEDIA_ROOTS", kind: "folders", default: "",
     about: "extra folders (for all agents and per agent) whose files the chat previews and downloads, any type, in Full Access sessions (unset: only the session's folders; images anywhere)",
     where: "src/gateway/assistant-media-extra-roots.ts" },
+  { name: "OPENCLAW_CHAT_UPLOAD_MAX_MB", kind: "int", default: 0, min: 0, max: 1_048_576, unit: "MB",
+    about: "largest file a chat streams to the Gateway's disk (0: no limit but the free disk space)",
+    where: "src/gateway/chat-upload-fork.ts (fork feature chat-upload)" },
   { name: "OPENCLAW_MEDIA_MODEL_OVERRIDE", kind: "flag", default: true, onUnless: ["0", "false", "no", "off"],
     about: "the agent may name the model of the image and pdf tools (off: the configured model answers)",
     where: "src/agents/tools/media-tool-shared.ts" },
@@ -257,7 +260,7 @@ export function parseSetting(setting, raw) {
     return { value: ms, valid: true, ...(ms > setting.max ? { outOfRange: true } : {}) };
   }
   const n = Number(text);
-  if (!(Number.isSafeInteger(n) && n > 0)) return { value: setting.default, valid: false };
+  if (!(Number.isSafeInteger(n) && n >= Math.min(setting.min, 1))) return { value: setting.default, valid: false };
   return { value: n, valid: true, ...(n < setting.min || n > setting.max ? { outOfRange: true } : {}) };
 }
 
