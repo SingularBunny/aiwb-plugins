@@ -182,6 +182,8 @@ export function mountChatFilesPage(container, context) {
     } finally {
       saving = false;
     }
+    // The Gateway hot-reloads env.vars a moment after the write.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
     await refresh();
   }
 
@@ -200,6 +202,8 @@ export function mountChatFilesPage(container, context) {
     } finally {
       saving = false;
     }
+    // The Gateway hot-reloads env.vars a moment after the write.
+    await new Promise((resolve) => setTimeout(resolve, 1500));
     await refresh();
   }
 
