@@ -41,6 +41,20 @@ export function uploadLimit(raw) {
   return text === "" ? 0 : /^\d+$/.test(text) ? Number(text) : null;
 }
 
+/**
+ * After a save the Gateway hot-reloads env.vars a moment later; how long depends on the host (0.2 s in a
+ * clean container, over 1.5 s on a busy one). Rereads until `fresh(data)` holds or `limitMs` passes and
+ * returns the last answer, so the page never shows the value from before the save as current.
+ */
+export async function waitForReload(read, fresh, { limitMs = 15_000, stepMs = 500, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) } = {}) {
+  let data = await read();
+  for (let waited = 0; !fresh(data) && waited < limitMs; waited += stepMs) {
+    await sleep(stepMs);
+    data = await read();
+  }
+  return data;
+}
+
 const STATUS_TONE = { ok: "ok", missing: "warn", "not-dir": "warn" };
 
 export function mountChatFilesPage(container, context) {
@@ -182,9 +196,7 @@ export function mountChatFilesPage(container, context) {
     } finally {
       saving = false;
     }
-    // The Gateway hot-reloads env.vars a moment after the write.
-    await new Promise((resolve) => setTimeout(resolve, 1500));
-    await refresh();
+    await settle((d) => Number(d?.upload?.maxMb || 0) === value);
   }
 
   async function saveHold(on) {
@@ -202,8 +214,17 @@ export function mountChatFilesPage(container, context) {
     } finally {
       saving = false;
     }
-    // The Gateway hot-reloads env.vars a moment after the write.
-    await new Promise((resolve) => setTimeout(resolve, 1500));
+    await settle((d) => d?.hold?.on === on);
+  }
+
+  /** Waits until the overview shows the saved value, then redraws from it. */
+  async function settle(fresh) {
+    if (error) return refresh();
+    try {
+      await waitForReload(() => host.request(METHODS.overview, {}), fresh);
+    } catch {
+      // refresh() below reports a failed read.
+    }
     await refresh();
   }
 

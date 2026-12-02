@@ -7,7 +7,7 @@ import path from "node:path";
 import { CHAT_FILES, CHAT_UPLOAD, chatFilesOverview, checkFolder, configuredAgents, folderProblems } from "../fork-settings/chat-files.js";
 import { CHAT_FILES_TAB_ID, METHODS, TAB_ID, registerForkSettings } from "../fork-settings/register.js";
 import { effectiveSettings, parseFolderRules, validateSettingValue } from "../fork-settings/settings.js";
-import { draftFromOverview, normalizeFolder, previewFolders, uploadLimit } from "../fork-settings/dist/control-ui/chat-files.js";
+import { draftFromOverview, normalizeFolder, previewFolders, uploadLimit, waitForReload } from "../fork-settings/dist/control-ui/chat-files.js";
 
 /** A temporary home with Desktop, Downloads, a file and a folder outside it. */
 function sandbox(t) {
@@ -183,4 +183,23 @@ test("chat upload limit: no limit by default, whole megabytes, shown on the page
   assert.equal(state.config.env.vars[CHAT_UPLOAD], undefined);
   // The field: empty or 0 means no limit, anything but a whole number is refused.
   assert.deepEqual(["", " 0 ", "2048", "1.5", "-3", "x"].map(uploadLimit), [0, 0, 2048, null, null, null]);
+});
+
+test("chat files page: after a save it rereads until the Gateway reloaded the new value, not a fixed pause", async () => {
+  // A live Gateway applied the hold 1.1 s after it noticed the write; a fixed 1.5 s pause showed the old value.
+  const answers = [{ hold: { on: false } }, { hold: { on: false } }, { hold: { on: true } }, { hold: { on: true } }];
+  let reads = 0;
+  const pauses = [];
+  const read = async () => answers[reads++];
+  const sleep = async (ms) => { pauses.push(ms); };
+  const seen = await waitForReload(read, (d) => d.hold.on === true, { sleep });
+  assert.equal(seen.hold.on, true);
+  assert.equal(reads, 3);
+  // A value that never comes back stops after the time limit with the last answer.
+  reads = 0;
+  pauses.length = 0;
+  const stale = await waitForReload(async () => { reads++; return { hold: { on: false } }; }, (d) => d.hold.on, { sleep, limitMs: 3000, stepMs: 500 });
+  assert.equal(stale.hold.on, false);
+  assert.equal(pauses.reduce((a, b) => a + b, 0), 3000);
+  assert.equal(reads, 7);
 });

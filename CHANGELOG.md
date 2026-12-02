@@ -8,6 +8,10 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ## [Unreleased]
 
+### Fixed
+
+- fork-settings: after a save the Chat files page rereads until the Gateway has reloaded the new value (up to 15 s) instead of a fixed 1.5 s pause, which showed the old value on a busy host.
+
 ### Changed
 
 - `aiwb-memory` 0.3.2: a short reminder of that offer goes at the end of the user's message for agents with a knowledge base
