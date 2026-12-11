@@ -43,6 +43,7 @@ export default definePluginEntry({
     api.on("before_tool_call", (event, ctx) => knowledgeApproval({
       toolName: event.toolName, params: event.params, derivedPaths: event.derivedPaths, agentId: ctx?.agentId,
       base: ctx?.cwd ?? ctx?.workspaceDir, knowledge, allowedSessions, sessionKey: ctx?.sessionKey,
+      trigger: ctx?.trigger,
     }), { matcher: ["write", "edit", "apply_patch"] });
   },
 });

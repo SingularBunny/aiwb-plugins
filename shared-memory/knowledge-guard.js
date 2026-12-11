@@ -74,7 +74,11 @@ export function boundApprovalText(text, max) {
  * The before_tool_call decision: undefined when the call writes nothing in the agent's knowledge folders or the
  * session already chose "allow always"; otherwise a requireApproval naming the files and what changes.
  */
-export function knowledgeApproval({ toolName, params, derivedPaths, agentId, base, knowledge, allowedSessions, sessionKey, onAllowAlways }) {
+export function knowledgeApproval({ toolName, params, derivedPaths, agentId, base, knowledge, allowedSessions, sessionKey, onAllowAlways, trigger }) {
+  // A pre-compaction memory flush (host run, trigger "memory") writes silently: it is the owner's
+  // opted-in maintenance, the core flush writer is create-only and confined to its inbox folder, and
+  // a headless flush has no surface to answer an approval card. Only "user" turns ask here.
+  if (trigger === "memory") return undefined;
   const dirs = agentKnowledgeDirs(knowledge, agentId);
   if (!dirs.length || (sessionKey && allowedSessions?.has(sessionKey))) return undefined;
   const files = writtenFiles(toolName, params, { base, derivedPaths }).filter((f) => dirs.some((d) => inside(f.file, d)));

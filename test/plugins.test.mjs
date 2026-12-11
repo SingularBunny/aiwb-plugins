@@ -63,6 +63,10 @@ test("knowledge base: a write inside the folders asks first, with once, always a
   assert.equal(knowledgeApproval({ toolName: "write", params: { path: "/k/orchard/x.md" }, agentId: "garden",
     knowledge: { orchard: ["/k/orchard"] }, allowedSessions, sessionKey: "s1" }), undefined);
 
+  // A pre-compaction memory flush (trigger="memory") writes silently: no card. The core flush is
+  // create-only and confined to its inbox folder, and a headless flush cannot answer an approval.
+  assert.equal(ask("write", { path: path.join(vault, "garden", "auto.md"), content: "x" }, { trigger: "memory" }), undefined);
+
   // Allow always: no more cards in that chat; other chats still ask.
   create.requireApproval.onResolution("allow-once");
   assert.ok(ask("write", { path: path.join(vault, "x.md"), content: "x" }));
