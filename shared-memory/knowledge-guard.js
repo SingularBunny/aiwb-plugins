@@ -93,6 +93,10 @@ export function knowledgeApproval({ toolName, params, derivedPaths, agentId, bas
       title: boundApprovalText(files.length === 1 ? `Knowledge base: ${verb[files[0].kind].toLowerCase()} ${path.basename(files[0].file)}` : `Knowledge base: change ${files.length} notes`, APPROVAL_TITLE_MAX),
       description,
       severity: "info",
+      // N32: the default plugin-approval timeout is 2 min; the owner often is not watching the chat,
+      // so the card despawned and the write was lost. Ask for the Gateway's maximum wait
+      // (MAX_PLUGIN_APPROVAL_TIMEOUT_MS = 600_000 ms = 10 min; the Gateway clamps anything larger).
+      timeoutMs: 600_000,
       allowedDecisions: ["allow-once", "allow-always", "deny"],
       onResolution: (decision) => {
         if (decision === "allow-always" && sessionKey) {

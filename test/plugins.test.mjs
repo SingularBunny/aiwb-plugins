@@ -70,6 +70,8 @@ test("knowledge base: a write inside the folders asks first, with once, always a
   assert.equal(create.requireApproval.title, "Knowledge base: create quince.md");
   assert.ok(create.requireApproval.description.includes("Quince notes"));
   assert.deepEqual(create.requireApproval.allowedDecisions, ["allow-once", "allow-always", "deny"]);
+  // N32: ask for the Gateway's max wait (10 min) so the card does not despawn after the 2-min default.
+  assert.equal(create.requireApproval.timeoutMs, 600_000);
   assert.equal(ask("write", { file_path: path.join(vault, "garden", "pruning.md"), content: "new" }).requireApproval.title,
     "Knowledge base: replace pruning.md");
   const edit = ask("edit", { path: "garden/pruning.md", old_string: "old", new_string: "new" }, { base: vault });
