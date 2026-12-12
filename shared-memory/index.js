@@ -17,6 +17,7 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 
 import { promptAddition } from "./context.js";
 import { knowledgeApproval } from "./knowledge-guard.js";
+import { isKnowledgeSessionAllowed, rememberAllowedKnowledgeSession } from "./knowledge-allow-store.js";
 
 export default definePluginEntry({
   id: "aiwb-memory",
@@ -36,8 +37,14 @@ export default definePluginEntry({
       promptAddition({ dir: shared ? dir : undefined, knowledge, knowledgeText: api.pluginConfig?.knowledgeText }, ctx));
     if (!knowledge) return;
     // Every file write inside the agent's knowledge folders waits for the user's approval in the chat; "allow always"
-    // stops asking for that chat until the Gateway restarts.
-    const allowedSessions = new Set();
+    // stops asking for that chat. The grant is kept in a file under the state dir (knowledge-allow-store.js),
+    // not in memory, because the approval runs in the agent's per-turn worker: an in-memory Set there is lost
+    // when the turn ends, so a later turn re-asked every time (N30). has() reads the store live, so a grant from
+    // another turn's worker is seen at once; add() persists it.
+    const allowedSessions = {
+      has: (sessionKey) => isKnowledgeSessionAllowed(sessionKey),
+      add: (sessionKey) => rememberAllowedKnowledgeSession(sessionKey),
+    };
     api.on("before_tool_call", (event, ctx) => knowledgeApproval({
       toolName: event.toolName, params: event.params, derivedPaths: event.derivedPaths, agentId: ctx?.agentId,
       base: ctx?.cwd ?? ctx?.workspaceDir, knowledge, allowedSessions, sessionKey: ctx?.sessionKey,
