@@ -35,6 +35,23 @@
             "type": "string"
           }
         }
+      },
+      "processCheckpoint": {
+        "description": "N33(a): re-surface a process checklist at the end of each user turn, for any model. `true` uses the default set (journal, knowledge base, task status, verify-before-done); or an object {\"*\": [items], \"<agent id>\": [items]} merges per-agent lists.",
+        "oneOf": [
+          {
+            "type": "boolean"
+          },
+          {
+            "type": "object",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            }
+          }
+        ]
       }
     }
   }

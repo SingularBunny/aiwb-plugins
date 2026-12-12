@@ -86,11 +86,49 @@ const KNOWLEDGE_REMINDER = "<knowledge-base-reminder>If this turn ends with a la
   "If the user declined a note earlier, that no covers only that result: do not offer it again, but do offer a new one. " +
   "Otherwise ignore this and do not mention it.</knowledge-base-reminder>";
 
+// N33 (a), vendor-neutral for every provider: re-surface the process checklist at the end of each
+// user turn, like the knowledge reminder above. Plugin hooks can only inject context, not gate the
+// agent, so this is a reminder, not a hard check (the hard gate is a core-fork change). Rules are
+// configurable per agent — the default set below, or `processCheckpoint` in the plugin config.
+const DEFAULT_PROCESS_CHECKPOINT_ITEMS = [
+  "журнал задачи/решений обновлён (значимые решения, события, даты)",
+  "durable-знания и результаты ресёрча сохранены в базу знаний",
+  "статус задачи актуален (доска/тикет), где это применимо",
+  "названное «готово» действительно проверено, а не только заявлено",
+];
+
+/**
+ * Checklist items for this agent. `processCheckpoint` is `true` (the default set), or an object
+ * `{ "*": [...], "<agent id>": [...] }` whose "*" and per-agent lists are merged; anything else is off.
+ */
+export function processCheckpointItems(processCheckpoint, agentId) {
+  if (!processCheckpoint) return [];
+  if (processCheckpoint === true) return DEFAULT_PROCESS_CHECKPOINT_ITEMS;
+  if (typeof processCheckpoint !== "object") return [];
+  const merged = [
+    ...(Array.isArray(processCheckpoint["*"]) ? processCheckpoint["*"] : []),
+    ...(agentId && Array.isArray(processCheckpoint[agentId]) ? processCheckpoint[agentId] : []),
+  ].filter((item) => typeof item === "string" && item.trim());
+  return [...new Set(merged)];
+}
+
+/** The end-of-message process reminder for the given items, or null when there are none. */
+export function processCheckpointReminder(items) {
+  if (!items.length) return null;
+  const list = items.map((item, index) => `${index + 1}) ${item.trim()}`).join("; ");
+  return `<process-checkpoint>Если этот ход что-то сделал или изменил, прежде чем завершить — сверься и, где ответ «нет», исправь сейчас, не откладывая: ${list}. Не применяй к болтовне, быстрым справкам и незавершённой работе.</process-checkpoint>`;
+}
+
 /** before_prompt_build result for one turn; undefined when there is nothing to add. Scheduled turns get no reminder. */
-export function promptAddition({ dir, knowledge, knowledgeText }, { agentId, trigger } = {}) {
+export function promptAddition({ dir, knowledge, knowledgeText, processCheckpoint }, { agentId, trigger } = {}) {
   const base = knowledgeContext(knowledge, agentId, knowledgeText);
   const text = [dir ? sharedMemoryContext(dir) : null, base].filter(Boolean).join("\n\n");
-  if (!text) return undefined;
-  const remind = base && (!trigger || trigger === "user");
-  return { appendSystemContext: text, ...(remind ? { appendContext: KNOWLEDGE_REMINDER } : {}) };
+  const userTurn = !trigger || trigger === "user";
+  const checkpoint = userTurn ? processCheckpointReminder(processCheckpointItems(processCheckpoint, agentId)) : null;
+  const appendContext = [base && userTurn ? KNOWLEDGE_REMINDER : null, checkpoint].filter(Boolean).join("\n");
+  if (!text && !appendContext) return undefined;
+  return {
+    ...(text ? { appendSystemContext: text } : {}),
+    ...(appendContext ? { appendContext } : {}),
+  };
 }

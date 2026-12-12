@@ -54,6 +54,39 @@ test("knowledge base: a user's turn carries the offer reminder at the end of the
   assert.equal(memoryOnly.appendContext, undefined);
 });
 
+test("process checkpoint (N33a): re-surfaced at the end of a user turn, configurable per agent, off for scheduled turns", async () => {
+  const { promptAddition, processCheckpointItems, processCheckpointReminder } = await import("../shared-memory/context.js");
+
+  // Item resolution: `true` is the default set; an object merges "*" and the agent's own list (deduped); other values are off.
+  assert.ok(processCheckpointItems(true, "garden").length >= 3);
+  assert.deepEqual(processCheckpointItems(undefined, "garden"), []);
+  assert.deepEqual(processCheckpointItems("nope", "garden"), []);
+  assert.deepEqual(processCheckpointItems({ "*": ["a"], garden: ["b"], other: ["c"] }, "garden"), ["a", "b"]);
+  assert.deepEqual(processCheckpointItems({ "*": ["a", "a"] }, "x"), ["a"]);
+
+  // Reminder text: numbered, fenced; empty list yields null.
+  assert.equal(processCheckpointReminder([]), null);
+  assert.match(processCheckpointReminder(["do X"]), /^<process-checkpoint>.*1\) do X.*<\/process-checkpoint>$/su);
+
+  // A user turn carries the checkpoint in appendContext, alongside the knowledge reminder.
+  const cfg = { knowledge: { garden: ["/k/garden"] }, processCheckpoint: true };
+  const userTurn = promptAddition(cfg, { agentId: "garden", trigger: "user" });
+  assert.ok(userTurn.appendContext.includes("<process-checkpoint>"));
+  assert.ok(userTurn.appendContext.includes("<knowledge-base-reminder>"));
+
+  // Scheduled turns get no checkpoint.
+  const cron = promptAddition(cfg, { agentId: "garden", trigger: "cron" });
+  assert.ok(!(cron.appendContext ?? "").includes("process-checkpoint"));
+
+  // processCheckpoint alone (no shared/knowledge) still yields the reminder, with no system block.
+  const only = promptAddition({ processCheckpoint: { "*": ["check the roadmap"] } }, { agentId: "x", trigger: "user" });
+  assert.ok(only.appendContext.includes("check the roadmap"));
+  assert.equal(only.appendSystemContext, undefined);
+
+  // An agent with no items (and no other memory) gets nothing.
+  assert.equal(promptAddition({ processCheckpoint: { garden: ["x"] } }, { agentId: "orchard", trigger: "user" }), undefined);
+});
+
 test("knowledge base: a write inside the folders asks first, with once, always and deny; outside it does not", async () => {
   const { mkdtempSync, writeFileSync, mkdirSync } = await import("node:fs");
   const os = await import("node:os");

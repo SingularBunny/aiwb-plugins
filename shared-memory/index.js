@@ -26,15 +26,16 @@ export default definePluginEntry({
   register(api) {
     const dir = api.pluginConfig?.dir;
     const knowledge = api.pluginConfig?.knowledge;
+    const processCheckpoint = api.pluginConfig?.processCheckpoint;
     const shared = Boolean(dir && path.isAbsolute(dir));
     if (dir && !shared) api.logger?.warn?.("aiwb-memory: dir is not an absolute path; shared memory is not enabled");
-    if (!shared && !knowledge) {
-      api.logger?.warn?.("aiwb-memory: neither dir nor knowledge is set; nothing to add");
+    if (!shared && !knowledge && !processCheckpoint) {
+      api.logger?.warn?.("aiwb-memory: neither dir, knowledge nor processCheckpoint is set; nothing to add");
       return;
     }
     // Files are read on every turn: shared memory edits take effect immediately, without reloading the plugin.
     api.on("before_prompt_build", (_event, ctx) =>
-      promptAddition({ dir: shared ? dir : undefined, knowledge, knowledgeText: api.pluginConfig?.knowledgeText }, ctx));
+      promptAddition({ dir: shared ? dir : undefined, knowledge, knowledgeText: api.pluginConfig?.knowledgeText, processCheckpoint }, ctx));
     if (!knowledge) return;
     // Every file write inside the agent's knowledge folders waits for the user's approval in the chat; "allow always"
     // stops asking for that chat. The grant is kept in a file under the state dir (knowledge-allow-store.js),
