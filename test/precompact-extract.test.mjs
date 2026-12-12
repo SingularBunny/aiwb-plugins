@@ -84,6 +84,24 @@ test("writeArticlesCreateOnly: slugs are confined to the inbox (no path escape)"
   assert.ok(res.skipped.some((s) => /escape/.test(s)) || res.rejected?.some((s) => /escape/.test(s)));
 });
 
+test("resolveInboxDir: reads the memory-core plugin config first (N29), falls back to legacy core path", async () => {
+  const { resolveInboxDir } = await mod();
+  // New plugin-config path present → used.
+  const execNew = (_cmd, args) =>
+    args[2] === "plugins.entries.memory-core.config.knowledgeArticle"
+      ? JSON.stringify({ dir: "/srv/kb", inboxSubdir: "inbox", enabled: true })
+      : (() => { throw new Error("unset"); })();
+  assert.equal(resolveInboxDir(execNew), path.join("/srv/kb", "inbox"));
+  // New path unset, legacy core path present → fallback keeps working.
+  const execOld = (_cmd, args) =>
+    args[2] === "agents.defaults.compaction.memoryFlush.knowledgeArticle"
+      ? JSON.stringify({ dir: "/old/kb" })
+      : (() => { throw new Error("unset"); })();
+  assert.equal(resolveInboxDir(execOld), path.join("/old/kb", "inbox"));
+  // Neither set → null (feature off).
+  assert.equal(resolveInboxDir(() => { throw new Error("unset"); }), null);
+});
+
 test("buildExtractionPrompt: carries the N19 create-only spec and the target folder", async () => {
   const { buildExtractionPrompt } = await mod();
   const p = buildExtractionPrompt("user: hi\nassistant: hello", "/vault/inbox");

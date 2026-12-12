@@ -150,8 +150,11 @@ export function resolveInboxDir(exec = (cmd, args) => execFileSync(cmd, args, { 
       return undefined;
     }
   };
-  const base = "agents.defaults.compaction.memoryFlush.knowledgeArticle";
-  const ka = get(base);
+  // N29: the knowledgeArticle config moved into the memory-core plugin's own config; read the
+  // new path first and fall back to the legacy core path so un-migrated configs still work.
+  const ka =
+    get("plugins.entries.memory-core.config.knowledgeArticle") ??
+    get("agents.defaults.compaction.memoryFlush.knowledgeArticle");
   const dir = typeof ka?.dir === "string" ? ka.dir.trim() : "";
   if (!dir || ka?.enabled === false) return null;
   const sub = typeof ka?.inboxSubdir === "string" && ka.inboxSubdir.trim() ? ka.inboxSubdir.trim() : "inbox";
