@@ -16,7 +16,9 @@ import path from "node:path";
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 
 import { promptAddition } from "./context.js";
-import { knowledgeApproval } from "./knowledge-guard.js";
+import { agentKnowledgeDirs, knowledgeApproval } from "./knowledge-guard.js";
+import { memoryRoots, memoryShellApproval } from "./memory-guard.js";
+import { snapshotMemoryBeforeWrite } from "./memory-snapshot.js";
 import { isKnowledgeSessionAllowed, rememberAllowedKnowledgeSession } from "./knowledge-allow-store.js";
 
 export default definePluginEntry({
@@ -36,7 +38,9 @@ export default definePluginEntry({
     // Files are read on every turn: shared memory edits take effect immediately, without reloading the plugin.
     api.on("before_prompt_build", (_event, ctx) =>
       promptAddition({ dir: shared ? dir : undefined, knowledge, knowledgeText: api.pluginConfig?.knowledgeText, processCheckpoint }, ctx));
-    if (!knowledge) return;
+    // The tool-call guard runs when there is anything to protect: the shared memory folder (dir) and/or the
+    // agent's knowledge folders. Memory protection does not depend on `knowledge` being set.
+    if (!shared && !knowledge) return;
     // Every file write inside the agent's knowledge folders waits for the user's approval in the chat; "allow always"
     // stops asking for that chat. The grant is kept in a file under the state dir (knowledge-allow-store.js),
     // not in memory, because the approval runs in the agent's per-turn worker: an in-memory Set there is lost
@@ -46,9 +50,27 @@ export default definePluginEntry({
       has: (sessionKey) => isKnowledgeSessionAllowed(sessionKey),
       add: (sessionKey) => rememberAllowedKnowledgeSession(sessionKey),
     };
-    api.on("before_tool_call", (event, ctx) => knowledgeApproval({
-      toolName: event.toolName, params: event.params, derivedPaths: event.derivedPaths, agentId: ctx?.agentId,
-      base: ctx?.cwd ?? ctx?.workspaceDir, knowledge, allowedSessions, sessionKey: ctx?.sessionKey,
-    }), { matcher: ["write", "edit", "apply_patch"] });
+    api.on("before_tool_call", (event, ctx) => {
+      const base = ctx?.cwd ?? ctx?.workspaceDir;
+      const roots = memoryRoots({ dir: shared ? dir : undefined, base });
+      const knowledgeDirs = agentKnowledgeDirs(knowledge, ctx?.agentId);
+      // N37 P0b: snapshot the memory files before any write, so a clobber is always recoverable — whatever the
+      // write method (Write/Edit/Bash, resolvable path or a `$VAR`-prefixed one). Commits only when dirty;
+      // never throws. The chat-sync timer commits the same repo, so a locked index retries then falls back to .bak.
+      if (roots.length) {
+        try { snapshotMemoryBeforeWrite({ roots, logger: api.logger }); }
+        catch (error) { api.logger?.warn?.(`aiwb-memory snapshot: ${error?.message ?? error}`); }
+      }
+      // N37 P0a: a shell (exec/bash) overwrite of memory/knowledge bypasses the read-before-write guard, so it
+      // is surfaced for approval instead of running silently (the 17.12.2026 incident). Steers the agent to Edit.
+      const shell = memoryShellApproval({ toolName: event.toolName, params: event.params, roots, knowledgeDirs, base });
+      if (shell) return shell;
+      // Existing: write/edit/apply_patch into a knowledge folder waits for approval (memory write/edit stays
+      // allowed — it is the safe path — and was just snapshotted above).
+      return knowledgeApproval({
+        toolName: event.toolName, params: event.params, derivedPaths: event.derivedPaths, agentId: ctx?.agentId,
+        base, knowledge, allowedSessions, sessionKey: ctx?.sessionKey,
+      });
+    }, { matcher: ["write", "edit", "apply_patch", "exec", "bash"] });
   },
 });
