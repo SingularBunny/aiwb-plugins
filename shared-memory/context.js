@@ -106,7 +106,11 @@ export function processCheckpointItems(processCheckpoint, agentId) {
   if (!processCheckpoint) return [];
   if (processCheckpoint === true) return DEFAULT_PROCESS_CHECKPOINT_ITEMS;
   if (typeof processCheckpoint !== "object") return [];
+  // Object form keeps the default checklist and adds the per-scope items: the global "*" list and the
+  // agent's own list. So `{ "<agent-id>": ["<rule>"] }` gives that agent the defaults plus its rule, and
+  // every other agent the defaults — a per-agent addition never drops the shared checklist (N37 P1 #4).
   const merged = [
+    ...DEFAULT_PROCESS_CHECKPOINT_ITEMS,
     ...(Array.isArray(processCheckpoint["*"]) ? processCheckpoint["*"] : []),
     ...(agentId && Array.isArray(processCheckpoint[agentId]) ? processCheckpoint[agentId] : []),
   ].filter((item) => typeof item === "string" && item.trim());

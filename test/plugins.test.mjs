@@ -57,12 +57,14 @@ test("knowledge base: a user's turn carries the offer reminder at the end of the
 test("process checkpoint (N33a): re-surfaced at the end of a user turn, configurable per agent, off for scheduled turns", async () => {
   const { promptAddition, processCheckpointItems, processCheckpointReminder } = await import("../shared-memory/context.js");
 
-  // Item resolution: `true` is the default set; an object merges "*" and the agent's own list (deduped); other values are off.
+  // Item resolution: `true` is the default set; an object keeps the defaults and adds "*" and the agent's own list (deduped); other values are off.
   assert.ok(processCheckpointItems(true, "garden").length >= 3);
   assert.deepEqual(processCheckpointItems(undefined, "garden"), []);
   assert.deepEqual(processCheckpointItems("nope", "garden"), []);
-  assert.deepEqual(processCheckpointItems({ "*": ["a"], garden: ["b"], other: ["c"] }, "garden"), ["a", "b"]);
-  assert.deepEqual(processCheckpointItems({ "*": ["a", "a"] }, "x"), ["a"]);
+  const defs = processCheckpointItems(true, "garden");
+  // Object form = shared defaults + the global "*" list + this agent's own list (N37 P1 #4): a per-agent rule never drops the defaults.
+  assert.deepEqual(processCheckpointItems({ "*": ["a"], garden: ["b"], other: ["c"] }, "garden"), [...defs, "a", "b"]);
+  assert.deepEqual(processCheckpointItems({ "*": ["a", "a"] }, "x"), [...defs, "a"]);
 
   // Reminder text: numbered, fenced; empty list yields null.
   assert.equal(processCheckpointReminder([]), null);
@@ -83,8 +85,9 @@ test("process checkpoint (N33a): re-surfaced at the end of a user turn, configur
   assert.ok(only.appendContext.includes("check the roadmap"));
   assert.equal(only.appendSystemContext, undefined);
 
-  // An agent with no items (and no other memory) gets nothing.
-  assert.equal(promptAddition({ processCheckpoint: { garden: ["x"] } }, { agentId: "orchard", trigger: "user" }), undefined);
+  // Object form always keeps the shared defaults, so an agent not named in the config still gets them (N37 P1 #4).
+  const orchard = promptAddition({ processCheckpoint: { garden: ["x"] } }, { agentId: "orchard", trigger: "user" });
+  assert.ok(orchard.appendContext.includes(processCheckpointItems(true, "orchard")[0]));
 });
 
 test("knowledge base: a write inside the folders asks first, with once, always and deny; outside it does not", async () => {
