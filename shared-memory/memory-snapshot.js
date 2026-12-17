@@ -9,6 +9,56 @@ import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 
+/**
+ * Discover the memory roots to snapshot from the shared memory folder. A root is a directory that holds
+ * memory files (MEMORY.md / USER.md / a memory/ subtree): the shared folder itself, and the per-agent
+ * working dirs beside it in the same repo (e.g. main/, projects/<agent>/). Bounded to one level plus
+ * projects/* so it never walks the whole data repo (chat archives etc.).
+ */
+export function discoverMemoryRoots(sharedDir) {
+  const roots = new Set();
+  const hasMemory = (dir) =>
+    existsSync(path.join(dir, "memory")) ||
+    existsSync(path.join(dir, "MEMORY.md")) ||
+    existsSync(path.join(dir, "USER.md"));
+  const consider = (dir) => {
+    try {
+      if (existsSync(dir) && statSync(dir).isDirectory() && hasMemory(dir)) roots.add(path.resolve(dir));
+    } catch {
+      // Ignore unreadable entries.
+    }
+  };
+  if (typeof sharedDir === "string" && sharedDir && path.isAbsolute(sharedDir)) {
+    consider(sharedDir);
+    const repo = repoToplevel(sharedDir);
+    if (repo) {
+      let children = [];
+      try {
+        children = readdirSync(repo, { withFileTypes: true });
+      } catch {
+        children = [];
+      }
+      for (const child of children) {
+        if (!child.isDirectory() || child.name.startsWith(".")) continue;
+        const childDir = path.join(repo, child.name);
+        consider(childDir);
+        if (child.name === "projects") {
+          let agents = [];
+          try {
+            agents = readdirSync(childDir, { withFileTypes: true });
+          } catch {
+            agents = [];
+          }
+          for (const agent of agents) {
+            if (agent.isDirectory() && !agent.name.startsWith(".")) consider(path.join(childDir, agent.name));
+          }
+        }
+      }
+    }
+  }
+  return [...roots];
+}
+
 const COMMIT_MESSAGE = "aiwb-memory: snapshot before write (N37)";
 
 function git(repo, args, { allowFail = false } = {}) {
@@ -47,7 +97,14 @@ function dirtyPaths(repo, paths) {
 function commitPaths(repo, paths) {
   const add = git(repo, ["add", "--", ...paths], { allowFail: true });
   if (!add.ok) return add;
-  return git(repo, ["commit", "-q", "-m", COMMIT_MESSAGE, "--", ...paths], { allowFail: true });
+  // Commit only the files actually staged under these paths: `git commit -- <pathspec>` errors when a
+  // pathspec (e.g. an empty or unchanged memory/ dir) matches nothing staged, which would otherwise drop
+  // the whole commit to the .bak fallback.
+  const staged = git(repo, ["diff", "--cached", "--name-only", "--", ...paths], { allowFail: true });
+  if (!staged.ok) return staged;
+  const files = staged.out.split("\n").map((line) => line.trim()).filter(Boolean);
+  if (!files.length) return { ok: true, out: "" };
+  return git(repo, ["commit", "-q", "-m", COMMIT_MESSAGE, "--", ...files], { allowFail: true });
 }
 
 function isLockError(error) {

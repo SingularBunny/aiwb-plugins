@@ -18,7 +18,6 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 import { promptAddition } from "./context.js";
 import { agentKnowledgeDirs, knowledgeApproval } from "./knowledge-guard.js";
 import { memoryRoots, memoryShellApproval } from "./memory-guard.js";
-import { snapshotMemoryBeforeWrite } from "./memory-snapshot.js";
 import { isKnowledgeSessionAllowed, rememberAllowedKnowledgeSession } from "./knowledge-allow-store.js";
 
 export default definePluginEntry({
@@ -54,15 +53,11 @@ export default definePluginEntry({
       const base = ctx?.cwd ?? ctx?.workspaceDir;
       const roots = memoryRoots({ dir: shared ? dir : undefined, base });
       const knowledgeDirs = agentKnowledgeDirs(knowledge, ctx?.agentId);
-      // N37 P0b: snapshot the memory files before any write, so a clobber is always recoverable — whatever the
-      // write method (Write/Edit/Bash, resolvable path or a `$VAR`-prefixed one). Commits only when dirty;
-      // never throws. The chat-sync timer commits the same repo, so a locked index retries then falls back to .bak.
-      if (roots.length) {
-        try { snapshotMemoryBeforeWrite({ roots, logger: api.logger }); }
-        catch (error) { api.logger?.warn?.(`aiwb-memory snapshot: ${error?.message ?? error}`); }
-      }
-      // N37 P0a: a shell (exec/bash) overwrite of memory/knowledge bypasses the read-before-write guard, so it
-      // is surfaced for approval instead of running silently (the 17.12.2026 incident). Steers the agent to Edit.
+      // N37 P0a (best-effort): a shell (exec/bash) overwrite of memory/knowledge bypasses the read-before-write
+      // guard, so where this hook fires it is surfaced for approval instead of running silently (the 17.12.2026
+      // incident), steering the agent to Edit. Recoverability does NOT depend on this hook: the memory snapshot
+      // watcher (aiwb-memory-snapshot.service, memory-snapshot-watcher.js) commits every memory change to git
+      // regardless of how, or by which tool/model, the write was made.
       const shell = memoryShellApproval({ toolName: event.toolName, params: event.params, roots, knowledgeDirs, base });
       if (shell) return shell;
       // Existing: write/edit/apply_patch into a knowledge folder waits for approval (memory write/edit stays
