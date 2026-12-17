@@ -147,3 +147,21 @@ test("memoryOverwriteApproval: target also read from derivedPaths when params ha
   });
   assert.ok(r?.requireApproval);
 });
+
+// Regression guard: the before_tool_call matcher must use ONLY canonical tool ids. A non-canonical entry
+// (e.g. "bash") makes the gateway reject the matcher and silently drops the whole hook — every memory/knowledge
+// approval went dead this way under the e2e3e57 validation (17.12.2026).
+import { MEMORY_TOOL_MATCHER, NON_CANONICAL_TOOL_IDS, matcherIsCanonical } from "../shared-memory/memory-guard.js";
+
+test("MEMORY_TOOL_MATCHER uses only canonical OpenClaw tool ids (no bash/Write/Edit/…)", () => {
+  assert.ok(matcherIsCanonical(MEMORY_TOOL_MATCHER), "shipped matcher must be canonical");
+  // The exact non-canonical spellings must not appear (case-sensitive): "bash" is rejected but "write" is fine.
+  for (const bad of NON_CANONICAL_TOOL_IDS) {
+    assert.ok(!MEMORY_TOOL_MATCHER.includes(bad), `matcher must not contain ${bad}`);
+  }
+  // Shell is covered via the canonical "exec"; write/edit/apply_patch present.
+  for (const need of ["write", "edit", "apply_patch", "exec"]) assert.ok(MEMORY_TOOL_MATCHER.includes(need), `matcher needs ${need}`);
+  // The guard catches a stray non-canonical entry.
+  assert.equal(matcherIsCanonical(["write", "bash"]), false);
+  assert.equal(matcherIsCanonical(["write", "exec"]), true);
+});

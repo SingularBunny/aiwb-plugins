@@ -11,6 +11,29 @@ import path from "node:path";
 
 import { APPROVAL_DESCRIPTION_MAX, APPROVAL_TITLE_MAX, boundApprovalText } from "./knowledge-guard.js";
 
+// before_tool_call matcher: ONLY canonical OpenClaw tool ids. The gateway's normalizePluginToolMatcher rejects
+// non-canonical spellings and that failure drops the WHOLE hook — a stray "bash" here silently disabled every
+// memory/knowledge approval (regression exposed by the e2e3e57 matcher validation, 17.12.2026). A shell call
+// arrives canonicalised as "exec"; provider adapters project "bash"→"exec". Kept here (SDK-free) so a test guards it.
+export const NON_CANONICAL_TOOL_IDS = ["bash", "exec_command", "apply-patch", "Write", "Edit", "agent"];
+export const MEMORY_TOOL_MATCHER = ["write", "edit", "apply_patch", "exec"];
+
+/**
+ * True when every matcher entry is a canonical OpenClaw tool id. Mirrors the gateway's check
+ * (normalizePluginToolMatcher): an entry is rejected when its lowercased form OR its trimmed form is in the
+ * set — so "bash" is rejected (lowercase match) and "Write" is rejected (trimmed match), but plain "write" and
+ * "edit" pass (the set holds the capitalised "Write"/"Edit", not the lowercase ones).
+ */
+export function matcherIsCanonical(matcher) {
+  const bad = new Set(NON_CANONICAL_TOOL_IDS);
+  return (
+    Array.isArray(matcher) &&
+    matcher.every(
+      (t) => typeof t === "string" && !bad.has(t.trim().toLowerCase()) && !bad.has(t.trim()),
+    )
+  );
+}
+
 /** Default file probe for memoryOverwriteApproval: { exists, size } from the filesystem, or null on error. */
 function defaultStatFile(abs) {
   try {

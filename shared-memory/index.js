@@ -17,7 +17,7 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 
 import { promptAddition } from "./context.js";
 import { agentKnowledgeDirs, knowledgeApproval } from "./knowledge-guard.js";
-import { memoryRoots, memoryShellApproval, memoryOverwriteApproval } from "./memory-guard.js";
+import { memoryRoots, memoryShellApproval, memoryOverwriteApproval, MEMORY_TOOL_MATCHER } from "./memory-guard.js";
 import { isKnowledgeSessionAllowed, rememberAllowedKnowledgeSession } from "./knowledge-allow-store.js";
 
 export default definePluginEntry({
@@ -70,6 +70,6 @@ export default definePluginEntry({
         toolName: event.toolName, params: event.params, derivedPaths: event.derivedPaths, agentId: ctx?.agentId,
         base, knowledge, allowedSessions, sessionKey: ctx?.sessionKey,
       });
-    }, { matcher: ["write", "edit", "apply_patch", "exec", "bash"] });
+    }, { matcher: MEMORY_TOOL_MATCHER });
   },
 });
