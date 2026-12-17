@@ -6,9 +6,55 @@
 //     approval instead of letting it run silently — the incident on 17.12.2026 was `cat > $S/memory/…md <<EOF`,
 //     which the write/edit approval never saw. The real recoverability guarantee is the snapshot
 //     (memory-snapshot.js); this layer makes the write visible and steers the agent to Edit.
+import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 
 import { APPROVAL_DESCRIPTION_MAX, APPROVAL_TITLE_MAX, boundApprovalText } from "./knowledge-guard.js";
+
+/** Default file probe for memoryOverwriteApproval: { exists, size } from the filesystem, or null on error. */
+function defaultStatFile(abs) {
+  try {
+    if (!existsSync(abs)) return { exists: false, size: 0 };
+    return { exists: true, size: statSync(abs).size };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * N37 P1: a `write` that fully replaces an EXISTING NON-EMPTY memory file loses whatever was there — the Write
+ * tool overwrites the whole file, so even with read-before-write an agent can drop content it meant to keep
+ * (the 17.12.2026 incident was a full clobber). Surface a loud approval that steers to Edit (append/modify)
+ * instead. Creating a new file or overwriting an empty one carries no loss and passes silently. Only `write`:
+ * edit/apply_patch are surgical, shell is covered by memoryShellApproval. statFile is injected for testing and
+ * defaults to the filesystem. Returns undefined when nothing needs approval.
+ */
+export function memoryOverwriteApproval({ toolName, params, derivedPaths = [], roots = [], statFile = defaultStatFile }) {
+  if (toolName !== "write") return undefined;
+  const raw =
+    params?.file_path ?? params?.path ?? params?.filePath ?? derivedPaths.find((p) => typeof p === "string" && p);
+  if (typeof raw !== "string" || !raw) return undefined;
+  const abs = path.resolve(stripQuotes(raw));
+  if (!isMemoryPath(abs, roots)) return undefined;
+  const info = statFile(abs);
+  if (!info || !info.exists || !(info.size > 0)) return undefined;
+  const name = path.basename(abs);
+  const description = boundApprovalText(
+    `A Write would REPLACE the whole existing memory file:\n${abs}\n\n` +
+      "Write overwrites the entire file — anything not re-typed is lost. Prefer Edit to append or change the " +
+      "specific lines. Allowing replaces the file as written.",
+    APPROVAL_DESCRIPTION_MAX,
+  );
+  return {
+    requireApproval: {
+      title: boundApprovalText(`Memory: full overwrite of ${name}`, APPROVAL_TITLE_MAX),
+      description,
+      severity: "warning",
+      timeoutMs: 600_000,
+      allowedDecisions: ["allow-once", "deny"],
+    },
+  };
+}
 
 const stripQuotes = (s) => {
   const t = String(s ?? "").trim();

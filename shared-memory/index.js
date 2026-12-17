@@ -17,7 +17,7 @@ import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
 
 import { promptAddition } from "./context.js";
 import { agentKnowledgeDirs, knowledgeApproval } from "./knowledge-guard.js";
-import { memoryRoots, memoryShellApproval } from "./memory-guard.js";
+import { memoryRoots, memoryShellApproval, memoryOverwriteApproval } from "./memory-guard.js";
 import { isKnowledgeSessionAllowed, rememberAllowedKnowledgeSession } from "./knowledge-allow-store.js";
 
 export default definePluginEntry({
@@ -60,6 +60,10 @@ export default definePluginEntry({
       // regardless of how, or by which tool/model, the write was made.
       const shell = memoryShellApproval({ toolName: event.toolName, params: event.params, roots, knowledgeDirs, base });
       if (shell) return shell;
+      // N37 P1: a Write that fully replaces an existing non-empty memory file asks for a loud approval and
+      // steers to Edit (append) instead of a silent clobber. Creating a new file or an empty one passes through.
+      const overwrite = memoryOverwriteApproval({ toolName: event.toolName, params: event.params, derivedPaths: event.derivedPaths, roots });
+      if (overwrite) return overwrite;
       // Existing: write/edit/apply_patch into a knowledge folder waits for approval (memory write/edit stays
       // allowed — it is the safe path — and was just snapshotted above).
       return knowledgeApproval({

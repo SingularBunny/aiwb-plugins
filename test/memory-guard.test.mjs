@@ -99,3 +99,51 @@ test("targetIsProtected: var-prefixed memory markers and bare MEMORY.md", () => 
   assert.ok(!targetIsProtected("/tmp/scratch.txt", ctx));
   assert.ok(!targetIsProtected("build/out.json", ctx));
 });
+
+// N37 P1: a Write that fully replaces an EXISTING NON-EMPTY memory file is surfaced for loud approval,
+// steering the agent to Edit (append) instead of overwriting. Creating a new file, or an empty one, is fine.
+import { memoryOverwriteApproval } from "../shared-memory/memory-guard.js";
+
+const OV = { roots: memoryRoots({ dir: SHARED, base: BASE }) };
+const memFile = `${SHARED}/memory/gov-mail-yandex-only.md`;
+
+test("memoryOverwriteApproval: write over an existing non-empty memory file asks for approval", () => {
+  const r = memoryOverwriteApproval({
+    toolName: "write", params: { file_path: memFile }, roots: OV.roots,
+    statFile: (p) => (p === memFile ? { exists: true, size: 420 } : null),
+  });
+  assert.ok(r?.requireApproval, "approval required");
+  assert.deepEqual(r.requireApproval.allowedDecisions, ["allow-once", "deny"]);
+  assert.match(r.requireApproval.description, /Edit/);
+});
+
+test("memoryOverwriteApproval: creating a new memory file (does not exist) is allowed silently", () => {
+  const r = memoryOverwriteApproval({
+    toolName: "write", params: { file_path: `${SHARED}/memory/new-note.md` }, roots: OV.roots,
+    statFile: () => ({ exists: false, size: 0 }),
+  });
+  assert.equal(r, undefined);
+});
+
+test("memoryOverwriteApproval: overwriting an empty memory file is allowed (no data to lose)", () => {
+  const r = memoryOverwriteApproval({
+    toolName: "write", params: { file_path: memFile }, roots: OV.roots,
+    statFile: () => ({ exists: true, size: 0 }),
+  });
+  assert.equal(r, undefined);
+});
+
+test("memoryOverwriteApproval: non-memory file, or edit/apply_patch/exec, is not guarded here", () => {
+  assert.equal(memoryOverwriteApproval({ toolName: "write", params: { file_path: `${BASE}/notes.txt` }, roots: OV.roots, statFile: () => ({ exists: true, size: 99 }) }), undefined);
+  for (const tool of ["edit", "apply_patch", "exec", "bash"]) {
+    assert.equal(memoryOverwriteApproval({ toolName: tool, params: { file_path: memFile }, roots: OV.roots, statFile: () => ({ exists: true, size: 99 }) }), undefined);
+  }
+});
+
+test("memoryOverwriteApproval: target also read from derivedPaths when params has no file_path", () => {
+  const r = memoryOverwriteApproval({
+    toolName: "write", params: {}, derivedPaths: [memFile], roots: OV.roots,
+    statFile: () => ({ exists: true, size: 420 }),
+  });
+  assert.ok(r?.requireApproval);
+});
