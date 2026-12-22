@@ -14,6 +14,10 @@ All notable changes to the ai-workbench plugins. The format follows
 
 ### Changed
 
+- `aiwb-memory` 0.3.3: the knowledge-base section lists the folder's top-level notes and tells the agent to read the
+  folder's writing rules (AGENTS.md, or a style/template note at the top level) before proposing its first note, and to write
+  each note so a reader without this chat or a repository understands it: what it is, where and when, the conclusion, context,
+  terms explained, full dates, no unexplained references. N19.
 - `aiwb-memory` 0.3.2: a short reminder of that offer goes at the end of the user's message for agents with a knowledge base
   (not in scheduled turns), meant to make smaller models follow it in long prompts. Known limit: in a live chat a small model
   (Claude Haiku) still rarely offers a note after the user declined one.
