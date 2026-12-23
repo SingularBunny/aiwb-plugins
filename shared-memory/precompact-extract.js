@@ -23,6 +23,9 @@ export const KNOWLEDGE_ARTICLE_SPEC = [
   "Capture only durable factual experience, outcomes, and decisions worth keeping for future sessions —",
   "not chit-chat, not transient state. Write each as a NEW, self-contained knowledge-base article that reads",
   "on its own without this chat (knowledge-base note style): a clear title, context, the fact/decision, and why.",
+  "Explicitly include RESEARCH: every external source you consulted (articles, studies, standards, documentation,",
+  "web pages) with its working source URL, and your own investigations or analyses and what they found — keep the",
+  "link so each finding stays verifiable; a research finding saved without its source is not worth keeping.",
   "Behavioral rules and corrections do NOT belong here (they live in the agent's own memory).",
 ].join(" ");
 

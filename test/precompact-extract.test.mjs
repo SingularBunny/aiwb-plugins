@@ -108,4 +108,8 @@ test("buildExtractionPrompt: carries the N19 create-only spec and the target fol
   assert.match(p, /self-contained|самодостаточн/i);
   assert.match(p, /JSON/);
   assert.match(p, /never (edit|overwrite|change)|только нов|new/i);
+  // Research must be preserved explicitly: external sources (with URLs) and own investigations.
+  assert.match(p, /research/i);
+  assert.match(p, /source|URL/i);
+  assert.match(p, /investigation|analys/i);
 });
