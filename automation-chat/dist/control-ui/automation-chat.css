@@ -27,6 +27,15 @@
   white-space: nowrap;
 }
 
+/* Fork (N48): the owning automation's next-run time in the Runs panel header. */
+.chat-automation-runs__next {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: var(--control-ui-text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .chat-automation-runs__open {
   display: inline-flex;
   flex-shrink: 0;

@@ -31,6 +31,7 @@ const STRINGS = {
     loading: "Loading…",
     refresh: "Refresh",
     openInAutomations: "Open in Automations",
+    nextRun: "Next run",
     status: { ok: "OK", error: "Error", skipped: "Skipped", running: "Running" },
   },
   ru: {
@@ -50,6 +51,7 @@ const STRINGS = {
     loading: "Загрузка…",
     refresh: "Обновить",
     openInAutomations: "Открыть в «Автоматизациях»",
+    nextRun: "Следующий запуск",
     status: { ok: "Успешно", error: "Ошибка", skipped: "Пропущен", running: "Идёт" },
   },
 };
@@ -209,6 +211,15 @@ function formatTime(ms, locale) {
   return new Intl.DateTimeFormat(locale || undefined, { dateStyle: "medium", timeStyle: "short" }).format(new Date(ms));
 }
 
+/** Fork (N48): "Next run <date time>" for the owning job, or null when it is running, paused, or unscheduled. */
+function nextRunText(job, locale, s) {
+  if (!job || job.enabled === false) return null;
+  if (typeof (job.state?.runningAtMs ?? job.runningAtMs) === "number") return null;
+  const next = job.nextRunAtMs ?? job.state?.nextRunAtMs;
+  if (typeof next !== "number" || !Number.isFinite(next)) return null;
+  return `${s.nextRun} · ${formatTime(next, locale)}`;
+}
+
 function formatDuration(ms) {
   if (typeof ms !== "number" || !Number.isFinite(ms) || ms < 0) return "";
   const s = Math.round(ms / 1000);
@@ -279,9 +290,11 @@ function mountRunsPanel(host, s, jobs, container, params) {
     const owner = list[0];
     const href = owner ? `${host.basePath || ""}/automations?${new URLSearchParams({ job: owner.id })}` : null;
     const run = runButton(list);
+    const nextRun = nextRunText(owner, host.locale, s);
     root.replaceChildren(
       el("header", { class: "chat-automation-runs__header" },
         el("span", { class: "chat-automation-runs__name", title: owner ? jobName(owner) : undefined }, owner ? jobName(owner) : s.runs),
+        nextRun ? el("span", { class: "chat-automation-runs__next" }, nextRun) : null,
         href ? el("a", { class: "chat-automation-runs__open", href }, s.openInAutomations) : null,
         run ? el("span", { class: "chat-automation-run" }, run) : null),
       el("div", { class: "chat-automation-runs__list" },
